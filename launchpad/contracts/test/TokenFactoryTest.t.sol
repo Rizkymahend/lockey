@@ -89,7 +89,7 @@ contract TokenFactoryTest is LaunchpadTestBase {
             totalSupply: TOTAL_SUPPLY,
             metadataURI: "ipfs://test",
             quoteToken: address(usdc),
-            poolFeeTier: 3000
+            poolFeeTier: 3000, creatorFeeBps: uint16(CREATOR_FEE)
         }));
     }
 
@@ -102,7 +102,7 @@ contract TokenFactoryTest is LaunchpadTestBase {
             totalSupply: 1e15, // below MIN_TOTAL_SUPPLY
             metadataURI: "ipfs://test",
             quoteToken: address(usdc),
-            poolFeeTier: 3000
+            poolFeeTier: 3000, creatorFeeBps: uint16(CREATOR_FEE)
         }));
     }
 
@@ -116,7 +116,7 @@ contract TokenFactoryTest is LaunchpadTestBase {
             totalSupply: TOTAL_SUPPLY,
             metadataURI: "ipfs://test",
             quoteToken: fakeToken,
-            poolFeeTier: 3000
+            poolFeeTier: 3000, creatorFeeBps: uint16(CREATOR_FEE)
         }));
     }
 
@@ -129,7 +129,7 @@ contract TokenFactoryTest is LaunchpadTestBase {
             totalSupply: TOTAL_SUPPLY,
             metadataURI: "",
             quoteToken: address(usdc),
-            poolFeeTier: 3000
+            poolFeeTier: 3000, creatorFeeBps: uint16(CREATOR_FEE)
         }));
     }
 
@@ -143,7 +143,7 @@ contract TokenFactoryTest is LaunchpadTestBase {
             totalSupply: TOTAL_SUPPLY,
             metadataURI: "ipfs://hash2",
             quoteToken: address(usdc),
-            poolFeeTier: 3000
+            poolFeeTier: 3000, creatorFeeBps: uint16(CREATOR_FEE)
         }));
         vm.stopPrank();
 
@@ -156,12 +156,12 @@ contract TokenFactoryTest is LaunchpadTestBase {
         vm.prank(trader1);
         factory.createToken(LaunchpadFactory.TokenParams({
             name: "Token2", symbol: "TK2", totalSupply: TOTAL_SUPPLY,
-            metadataURI: "ipfs://h2", quoteToken: address(usdc), poolFeeTier: 3000
+            metadataURI: "ipfs://h2", quoteToken: address(usdc), poolFeeTier: 3000, creatorFeeBps: uint16(CREATOR_FEE)
         }));
         vm.prank(trader2);
         factory.createToken(LaunchpadFactory.TokenParams({
             name: "Token3", symbol: "TK3", totalSupply: TOTAL_SUPPLY,
-            metadataURI: "ipfs://h3", quoteToken: address(usdc), poolFeeTier: 3000
+            metadataURI: "ipfs://h3", quoteToken: address(usdc), poolFeeTier: 3000, creatorFeeBps: uint16(CREATOR_FEE)
         }));
 
         address[] memory page1 = factory.getTokens(0, 2);
@@ -184,7 +184,7 @@ contract TokenFactoryTest is LaunchpadTestBase {
                 totalSupply: TOTAL_SUPPLY,
                 metadataURI: "ipfs://devhash",
                 quoteToken: address(usdc),
-                poolFeeTier: 3000
+                poolFeeTier: 3000, creatorFeeBps: uint16(CREATOR_FEE)
             }),
             buyAmount,
             0

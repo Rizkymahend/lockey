@@ -12,6 +12,10 @@ import {BondingCurve} from "./BondingCurve.sol";
 import {FeeManager} from "./FeeManager.sol";
 import {MigrationManager} from "./MigrationManager.sol";
 
+interface IWrappedNative {
+    function deposit() external payable;
+}
+
 /// @title LaunchpadFactory
 /// @notice The main entry point for the Arc Token Launchpad.
 ///         Creates tokens and bonding curves atomically in a single transaction.
@@ -70,6 +74,9 @@ contract LaunchpadFactory is Ownable, Pausable, ReentrancyGuard {
     error Factory__QuoteTokenNotSupported();
     error Factory__InvalidMarketCaps();
     error Factory__ZeroAddress();
+    error Factory__NativeValueMismatch();
+    error Factory__InvalidPoolFee();
+    error Factory__CreatorFeeTooHigh();
 
     // ─── Events ───────────────────────────────────────────────────────────────
 
@@ -98,6 +105,7 @@ contract LaunchpadFactory is Ownable, Pausable, ReentrancyGuard {
     event QuoteTokenUpdated(address indexed quoteToken, bool supported);
     event CreationFeeRecipientUpdated(address indexed oldRecipient, address indexed newRecipient);
     event GraduationMarketCapTargetUpdated(uint256 oldTarget, uint256 newTarget);
+    event WrappedNativeUpdated(address indexed wrappedNative);
 
     // ─── Structs ─────────────────────────────────────────────────────────────
 
@@ -108,6 +116,7 @@ contract LaunchpadFactory is Ownable, Pausable, ReentrancyGuard {
         string metadataURI;  // IPFS URI, e.g. "ipfs://Qm..."
         address quoteToken;  // Quote asset — must be in supportedQuoteTokens
         uint24 poolFeeTier;  // Uniswap V3 fee tier (e.g. 3000 for 0.3%)
+        uint16 creatorFeeBps; // creator royalty chosen at launch, 0..maxCreatorFeeBps (fixed for the token's life)
     }
 
     struct TokenRecord {
@@ -134,8 +143,9 @@ contract LaunchpadFactory is Ownable, Pausable, ReentrancyGuard {
     /// @notice Address that receives creation fees.
     address public creationFeeRecipient;
 
-    /// @notice Trading fee split.
-    uint256 public creatorFeeBps;
+    /// @notice Highest creator royalty a launch may pick (each token stores its own choice).
+    uint256 public maxCreatorFeeBps;
+    /// @notice Protocol fee charged on every token, on top of the creator royalty.
     uint256 public protocolFeeBps;
 
     /// @notice Virtual reserves for bonding curve initialization.
@@ -147,6 +157,10 @@ contract LaunchpadFactory is Ownable, Pausable, ReentrancyGuard {
     /// @notice Market cap targets (in 6-decimal USDC units).
     uint256 public initialMarketCapTarget;    // e.g. 5000 * 1e6 = $5,000
     uint256 public graduationMarketCapTarget; // e.g. 20000 * 1e6 = $20,000
+
+    /// @notice Wrapped native gas token (WHYPE on Elysium). When set, createTokenAndBuy
+    ///         accepts the dev buy as msg.value and wraps it. address(0) = native disabled.
+    address public wrappedNative;
 
     /// @notice Allowed quote tokens (USDC, etc.).
     mapping(address => bool) public supportedQuoteTokens;
@@ -167,7 +181,7 @@ contract LaunchpadFactory is Ownable, Pausable, ReentrancyGuard {
     /// @param migrationManager_           Deployed MigrationManager.
     /// @param initialQuoteToken_          Initial quote token (USDC on Arc).
     /// @param creationFeeRecipient_       Protocol treasury for creation fees.
-    /// @param creatorFeeBps_              Creator trading fee (basis points).
+    /// @param maxCreatorFeeBps_           Highest creator royalty a launch may pick (basis points).
     /// @param protocolFeeBps_             Protocol trading fee (basis points).
     /// @param virtualQuoteReservePerBillion_ See virtualQuoteReservePerBillion.
     /// @param virtualTokenReservePerBillion_ See virtualTokenReservePerBillion.
@@ -179,7 +193,7 @@ contract LaunchpadFactory is Ownable, Pausable, ReentrancyGuard {
         address migrationManager_,
         address initialQuoteToken_,
         address creationFeeRecipient_,
-        uint256 creatorFeeBps_,
+        uint256 maxCreatorFeeBps_,
         uint256 protocolFeeBps_,
         uint256 virtualQuoteReservePerBillion_,
         uint256 virtualTokenReservePerBillion_,
@@ -190,14 +204,14 @@ contract LaunchpadFactory is Ownable, Pausable, ReentrancyGuard {
         if (migrationManager_ == address(0)) revert Factory__ZeroAddress();
         if (initialQuoteToken_ == address(0)) revert Factory__ZeroAddress();
         if (creationFeeRecipient_ == address(0)) revert Factory__ZeroAddress();
-        if (creatorFeeBps_ + protocolFeeBps_ > MAX_FEE_BPS) revert Factory__FeeTooHigh();
+        if (maxCreatorFeeBps_ + protocolFeeBps_ > MAX_FEE_BPS) revert Factory__FeeTooHigh();
         if (graduationMarketCapTarget_ <= initialMarketCapTarget_) revert Factory__InvalidMarketCaps();
 
         feeManager = FeeManager(feeManager_);
         migrationManager = MigrationManager(migrationManager_);
         creationFeeRecipient = creationFeeRecipient_;
 
-        creatorFeeBps = creatorFeeBps_;
+        maxCreatorFeeBps = maxCreatorFeeBps_;
         protocolFeeBps = protocolFeeBps_;
         virtualQuoteReservePerBillion = virtualQuoteReservePerBillion_;
         virtualTokenReservePerBillion = virtualTokenReservePerBillion_;
@@ -236,6 +250,12 @@ contract LaunchpadFactory is Ownable, Pausable, ReentrancyGuard {
         if (!supportedQuoteTokens[params.quoteToken]) {
             revert Factory__QuoteTokenNotSupported();
         }
+        // The fee tier is stored for graduation; an invalid tier would make migration revert
+        // and freeze the curve at the graduation threshold.
+        if (params.poolFeeTier != 3000 && params.poolFeeTier != 10000) {
+            revert Factory__InvalidPoolFee();
+        }
+        if (params.creatorFeeBps > maxCreatorFeeBps) revert Factory__CreatorFeeTooHigh();
 
         // ─── Collect Creation Fee ─────────────────────────────────────────────
 
@@ -301,7 +321,7 @@ contract LaunchpadFactory is Ownable, Pausable, ReentrancyGuard {
             params.totalSupply,
             initialMarketCapTarget,
             graduationMarketCapTarget,
-            creatorFeeBps,
+            params.creatorFeeBps,
             protocolFeeBps
         );
         curve = address(newCurve);
@@ -368,9 +388,19 @@ contract LaunchpadFactory is Ownable, Pausable, ReentrancyGuard {
     ) external payable nonReentrant whenNotPaused returns (address token, address curve, uint256 tokensOut) {
         (token, curve) = _createToken(params);
 
+        if (msg.value > 0) {
+            // Native dev buy: only for the wrapped-native quote token, and the full amount must be sent.
+            if (wrappedNative == address(0) || params.quoteToken != wrappedNative || msg.value != quoteAmountIn) {
+                revert Factory__NativeValueMismatch();
+            }
+            IWrappedNative(wrappedNative).deposit{value: msg.value}();
+        }
+
         if (quoteAmountIn > 0) {
-            // Pull quote from creator to factory, approve curve, and buy for creator
-            IERC20(params.quoteToken).safeTransferFrom(msg.sender, address(this), quoteAmountIn);
+            // Pull quote from creator to factory (unless it arrived as native), approve curve, and buy for creator
+            if (msg.value == 0) {
+                IERC20(params.quoteToken).safeTransferFrom(msg.sender, address(this), quoteAmountIn);
+            }
             IERC20(params.quoteToken).approve(curve, quoteAmountIn);
             tokensOut = BondingCurve(curve).buyFor(quoteAmountIn, minTokensOut, block.timestamp + 300, msg.sender);
             emit TokenCreatedAndBought(token, curve, msg.sender, quoteAmountIn, tokensOut);
@@ -422,11 +452,11 @@ contract LaunchpadFactory is Ownable, Pausable, ReentrancyGuard {
         creationFeeRecipient = newRecipient;
     }
 
-    /// @notice Update trading fee split. Only affects future tokens.
-    function setTradingFees(uint256 newCreatorBps, uint256 newProtocolBps) external onlyOwner {
-        if (newCreatorBps + newProtocolBps > MAX_FEE_BPS) revert Factory__FeeTooHigh();
-        emit TradingFeesUpdated(creatorFeeBps, protocolFeeBps, newCreatorBps, newProtocolBps);
-        creatorFeeBps = newCreatorBps;
+    /// @notice Update the creator royalty cap and the protocol fee. Only affects future tokens.
+    function setTradingFees(uint256 newMaxCreatorBps, uint256 newProtocolBps) external onlyOwner {
+        if (newMaxCreatorBps + newProtocolBps > MAX_FEE_BPS) revert Factory__FeeTooHigh();
+        emit TradingFeesUpdated(maxCreatorFeeBps, protocolFeeBps, newMaxCreatorBps, newProtocolBps);
+        maxCreatorFeeBps = newMaxCreatorBps;
         protocolFeeBps = newProtocolBps;
     }
 
@@ -438,6 +468,11 @@ contract LaunchpadFactory is Ownable, Pausable, ReentrancyGuard {
     }
 
     /// @notice Pause all token creation.
+    function setWrappedNative(address newWrappedNative) external onlyOwner {
+        wrappedNative = newWrappedNative;
+        emit WrappedNativeUpdated(newWrappedNative);
+    }
+
     function pause() external onlyOwner {
         _pause();
     }

@@ -3,6 +3,10 @@ const nextConfig = {
   eslint: {
     ignoreDuringBuilds: true,
   },
+  // Solana SDKs run only in the /api/sol route; load them from node_modules instead of bundling
+  experimental: {
+    serverComponentsExternalPackages: ["@meteora-ag/dynamic-bonding-curve-sdk", "@solana/web3.js", "@solana/spl-token", "@coral-xyz/anchor"],
+  },
   typescript: {
     ignoreBuildErrors: true,
   },

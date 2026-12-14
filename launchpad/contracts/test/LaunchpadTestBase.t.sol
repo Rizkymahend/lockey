@@ -147,7 +147,7 @@ contract LaunchpadTestBase is Test {
             totalSupply: TOTAL_SUPPLY,
             metadataURI: "ipfs://QmTestHash123",
             quoteToken: address(usdc),
-            poolFeeTier: 3000
+            poolFeeTier: 3000, creatorFeeBps: uint16(CREATOR_FEE)
         }));
         vm.stopPrank();
     }

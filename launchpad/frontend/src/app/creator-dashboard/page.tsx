@@ -13,6 +13,9 @@ import { Coins, Sparkles, Loader2, ShieldCheck, RefreshCw, ArrowDownToLine, Aler
 import { CONTRACT_ADDRESSES } from "@/config/chain";
 import { PONS_FACTORY_ABI, PONS_CURVE_ABI, PONS_FEE_ESCROW_ABI } from "@/config/abis";
 import { useToast } from "@/components/Toast";
+import { MultiChainClaims } from "@/components/MultiChainClaims";
+import { V3EscrowClaim } from "@/components/V3EscrowClaim";
+import { ClaimBuyback } from "@/components/ClaimBuyback";
 
 type CreatorToken = {
   token: `0x${string}`;
@@ -26,6 +29,22 @@ type CreatorToken = {
   pairToken: `0x${string}`;
   creatorTax: bigint; // creator tax still sitting on the curve (all yours after sweep)
   tradeFees: bigint; // trade fees on the curve (split with protocol after sweep)
+  operatorOnly: boolean; // buyback is on, so only the Pons operator may sweep
+};
+
+// Buyback tokens revert sweepFees for anyone but the Pons operator; the factory
+// struct's buybackEnabled decode is unreliable, so ask the curve via a simulation
+const isOperatorOnly = async (
+  client: NonNullable<ReturnType<typeof usePublicClient>>,
+  curve: `0x${string}`,
+  account: `0x${string}`
+) => {
+  try {
+    await client.simulateContract({ account, address: curve, abi: PONS_CURVE_ABI, functionName: "sweepFees", args: [0n] });
+    return false;
+  } catch (e) {
+    return String(e instanceof Error ? e.message : e).includes("InternalSwapRequiresOperator");
+  }
 };
 
 type PlatformTokenRecord = { token: string; deployer: string; name: string; symbol: string };
@@ -89,6 +108,9 @@ export default function CreatorDashboardPage() {
               read<boolean>("isNativeQuote", info.pairToken === zeroAddress),
               read<bigint>("creatorTaxBps", 0n),
             ]);
+            const hasFees = creatorTax > 0n || tradeFees > 0n;
+            const operatorOnly =
+              info.buybackEnabled || (hasFees && (await isOperatorOnly(publicClient, info.curve, info.creatorFeeRecipient)));
 
             return {
               token: info.token,
@@ -102,6 +124,7 @@ export default function CreatorDashboardPage() {
               pairToken: info.pairToken,
               creatorTax,
               tradeFees,
+              operatorOnly,
             };
           } catch {
             return null;
@@ -123,6 +146,8 @@ export default function CreatorDashboardPage() {
   // ─── Transactions (sweep + claim share one writer) ─────────────────────────
   const { writeContractAsync, data: txHash } = useWriteContract();
   const { isSuccess: txSuccess } = useWaitForTransactionReceipt({ hash: txHash });
+  // Separate writer so the sweep-all loop does not trigger the single-tx toast effect
+  const { writeContractAsync: writeSweepAllAsync } = useWriteContract();
   const handledTxRef = useRef<string | null>(null);
   const pendingLabelRef = useRef<string>("");
 
@@ -181,6 +206,48 @@ export default function CreatorDashboardPage() {
     }
   };
 
+  // Sweeps every token that has fees and is swept by this wallet, one transaction each
+  const handleSweepAll = async () => {
+    if (!address || !publicClient) return;
+    const me = address.toLowerCase();
+    const sweepable = tokens.filter(
+      (t) => t.recipient.toLowerCase() === me && !t.operatorOnly && (t.creatorTax > 0n || t.tradeFees > 0n)
+    );
+    if (sweepable.length === 0) return;
+    setBusyKey("sweep-all");
+    let done = 0;
+    for (const t of sweepable) {
+      try {
+        await publicClient.simulateContract({
+          account: address,
+          address: t.curve,
+          abi: PONS_CURVE_ABI,
+          functionName: "sweepFees",
+          args: [0n],
+        });
+        const hash = await writeSweepAllAsync({
+          address: t.curve,
+          abi: PONS_CURVE_ABI,
+          functionName: "sweepFees",
+          args: [0n],
+        });
+        const receipt = await publicClient.waitForTransactionReceipt({ hash });
+        if (receipt.status !== "success") throw new Error("Sweep transaction reverted.");
+        done += 1;
+      } catch (e) {
+        toast.error(`Sweep $${t.symbol} Failed`, errText(e));
+        // A rejected wallet prompt stops the run instead of opening the next one
+        if (errText(e) === "Transaction rejected in wallet.") break;
+      }
+    }
+    if (done > 0) {
+      toast.success("Fees Swept to Escrow!", `${done} of ${sweepable.length} tokens swept. Claim the ETH in Step 2.`);
+    }
+    setBusyKey(null);
+    refetchClaimable();
+    loadTokens();
+  };
+
   const handleClaim = async () => {
     setBusyKey("claim");
     try {
@@ -199,6 +266,9 @@ export default function CreatorDashboardPage() {
   const claimable = claimableEth ?? 0n;
   const totalUnsweptTax = tokens.reduce((s, t) => s + t.creatorTax, 0n);
   const isBusy = busyKey !== null;
+  const sweepAllCount = tokens.filter(
+    (t) => address && t.recipient.toLowerCase() === address.toLowerCase() && !t.operatorOnly && (t.creatorTax > 0n || t.tradeFees > 0n)
+  ).length;
 
   return (
     <div className="max-w-4xl mx-auto space-y-8 pb-20">
@@ -227,6 +297,16 @@ export default function CreatorDashboardPage() {
               {fmt(totalUnsweptTax)} ETH <span className="text-sm text-zinc-500 font-sans">creator tax unswept</span>
             </div>
           </div>
+          <div className="flex items-center gap-2">
+          <button
+            onClick={handleSweepAll}
+            disabled={!isConnected || isBusy || sweepAllCount === 0}
+            title={sweepAllCount === 0 ? "No fees to sweep yet" : `One transaction per token (${sweepAllCount})`}
+            className="py-2 px-4 rounded-lg bg-yellow-400 hover:bg-yellow-300 text-black font-bold text-sm flex items-center space-x-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {busyKey === "sweep-all" ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowDownToLine className="w-4 h-4" />}
+            <span>Sweep all{sweepAllCount > 0 ? ` (${sweepAllCount})` : ""}</span>
+          </button>
           <button
             onClick={loadTokens}
             disabled={!isConnected || loadingTokens}
@@ -235,6 +315,7 @@ export default function CreatorDashboardPage() {
           >
             <RefreshCw className={`w-4 h-4 ${loadingTokens ? "animate-spin" : ""}`} />
           </button>
+          </div>
         </div>
 
         {!isConnected ? (
@@ -253,6 +334,7 @@ export default function CreatorDashboardPage() {
             {tokens.map((t) => {
               const notRecipient = address && t.recipient.toLowerCase() !== address.toLowerCase();
               const nothing = t.creatorTax === 0n && t.tradeFees === 0n;
+              const sweepBlocked = nothing || !!notRecipient || t.operatorOnly;
               return (
                 <div key={t.token} className="p-4 rounded-xl border border-zinc-800 bg-black/20 space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -276,8 +358,16 @@ export default function CreatorDashboardPage() {
                       </div>
                       <button
                         onClick={() => handleSweep(t)}
-                        disabled={isBusy || nothing || !!notRecipient}
-                        title={notRecipient ? "Connect the fee recipient wallet to sweep" : nothing ? "No fees to sweep yet" : undefined}
+                        disabled={isBusy || sweepBlocked}
+                        title={
+                          t.operatorOnly
+                            ? "Buyback is on for this token: only the Pons operator can sweep it"
+                            : notRecipient
+                              ? "Connect the fee recipient wallet to sweep"
+                              : nothing
+                                ? "No fees to sweep yet"
+                                : undefined
+                        }
                         className="py-2 px-4 rounded-lg border border-yellow-400/60 text-yellow-300 hover:bg-yellow-400/10 font-bold text-sm flex items-center space-x-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         {busyKey === t.curve ? (
@@ -285,7 +375,7 @@ export default function CreatorDashboardPage() {
                         ) : (
                           <ArrowDownToLine className="w-4 h-4" />
                         )}
-                        <span>Sweep</span>
+                        <span>{t.operatorOnly ? "Operator sweeps" : "Sweep"}</span>
                       </button>
                     </div>
                   </div>
@@ -295,6 +385,11 @@ export default function CreatorDashboardPage() {
                       <span>
                         Fees for this token go to <span className="font-mono">{t.recipient}</span>, not the connected wallet. Only that wallet can sweep and claim them, so connect it to continue.
                       </span>
+                    </div>
+                  )}
+                  {t.operatorOnly && (
+                    <div className="text-xs text-zinc-400">
+                      On-chain buyback is on for this token, so the Pons operator sweeps its fees. Your creator tax lands in the Fee Escrow (Step 2) after each operator sweep.
                     </div>
                   )}
                   {t.graduated && (
@@ -349,6 +444,19 @@ export default function CreatorDashboardPage() {
           </button>
         </div>
 
+        {isConnected && tokens.length > 0 && (
+          <ClaimBuyback
+            tokens={tokens}
+            claimable={claimable}
+            disabled={busyKey !== null && busyKey !== "buyback"}
+            onBusyChange={(busy) => setBusyKey(busy ? "buyback" : null)}
+            onDone={() => {
+              refetchClaimable();
+              loadTokens();
+            }}
+          />
+        )}
+
         <div className="text-xs font-mono text-zinc-500 truncate">Escrow: {CONTRACT_ADDRESSES.feeEscrow}</div>
 
         <div className="p-4 sketch-surface rounded-sketch space-y-2 text-xs font-hand text-slate-300">
@@ -361,6 +469,12 @@ export default function CreatorDashboardPage() {
           </p>
         </div>
       </div>
+
+      {/* Pons v3 tokens: own escrow, swept by Pons */}
+      <V3EscrowClaim />
+
+      {/* Elysium + Solana creator fees */}
+      <MultiChainClaims />
     </div>
   );
 }

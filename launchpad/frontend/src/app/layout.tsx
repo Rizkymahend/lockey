@@ -29,6 +29,19 @@ export const metadata: Metadata = {
   },
 };
 
+const EXTENSION_ERROR_GUARD = `(function(){
+  var ext = /(chrome|moz|safari)-extension:\\/\\//;
+  function fromExtension(src, err){
+    return ext.test(src || "") || ext.test((err && err.stack) || "");
+  }
+  window.addEventListener("error", function(e){
+    if (fromExtension(e.filename, e.error)) { e.stopImmediatePropagation(); e.preventDefault(); }
+  }, true);
+  window.addEventListener("unhandledrejection", function(e){
+    if (fromExtension("", e.reason)) { e.stopImmediatePropagation(); e.preventDefault(); }
+  }, true);
+})();`;
+
 export default function RootLayout({
   children,
 }: {
@@ -36,6 +49,10 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en" className="dark">
+      <head>
+        {/* Wallet extensions throw from chrome-extension:// scripts; keep them out of the app's error handling */}
+        <script dangerouslySetInnerHTML={{ __html: EXTENSION_ERROR_GUARD }} />
+      </head>
       <body
         className={`${inter.variable} ${patrickHand.variable} ${kalam.variable} font-sans bg-[#090a0f] text-zinc-100 min-h-screen flex flex-col antialiased selection:bg-yellow-400 selection:text-black`}
       >
@@ -50,7 +67,7 @@ export default function RootLayout({
               <div className="flex items-center space-x-2 text-zinc-200 px-3.5 py-1.5 bg-zinc-900/90 border border-yellow-500/25 rounded-lg shadow-sm">
                 <span className="w-2 h-2 rounded-full bg-yellow-400 animate-pulse"></span>
                 <span className="font-semibold text-sm text-white tracking-wide">
-                  Robinhood Chain (Pons v2)
+                  Robinhood Chain (Pons v2 + v3)
                 </span>
                 <span className="text-zinc-600">•</span>
                 <span className="font-mono text-xs text-yellow-400 font-semibold">ID: 4663</span>

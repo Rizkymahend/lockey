@@ -80,7 +80,7 @@ contract FeeManagerTest is LaunchpadTestBase {
         vm.prank(trader1);
         (address token2,) = factory.createToken(LaunchpadFactory.TokenParams({
             name: "Token2", symbol: "TK2", totalSupply: TOTAL_SUPPLY,
-            metadataURI: "ipfs://h2", quoteToken: address(usdc), poolFeeTier: 3000
+            metadataURI: "ipfs://h2", quoteToken: address(usdc), poolFeeTier: 3000, creatorFeeBps: uint16(CREATOR_FEE)
         }));
 
         // Generate fees on token2
@@ -155,7 +155,7 @@ contract FeeManagerTest is LaunchpadTestBase {
         vm.prank(trader1);
         (address token2, address curve2) = factory.createToken(LaunchpadFactory.TokenParams({
             name: "Token2", symbol: "TK2", totalSupply: TOTAL_SUPPLY,
-            metadataURI: "ipfs://h2", quoteToken: address(usdc), poolFeeTier: 3000
+            metadataURI: "ipfs://h2", quoteToken: address(usdc), poolFeeTier: 3000, creatorFeeBps: uint16(CREATOR_FEE)
         }));
 
         // Buy on token1
@@ -179,7 +179,7 @@ contract FeeManagerTest is LaunchpadTestBase {
         vm.prank(creator);
         (address token2, address curve2) = factory.createToken(LaunchpadFactory.TokenParams({
             name: "Token2", symbol: "TK2", totalSupply: TOTAL_SUPPLY,
-            metadataURI: "ipfs://h2", quoteToken: address(usdc), poolFeeTier: 3000
+            metadataURI: "ipfs://h2", quoteToken: address(usdc), poolFeeTier: 3000, creatorFeeBps: uint16(CREATOR_FEE)
         }));
 
         _buy(trader1, curve, 500 * 1e6);

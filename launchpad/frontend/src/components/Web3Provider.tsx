@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { wagmiConfig } from "../config/wagmi";
 
 import { ToastProvider } from "./Toast";
+import { SolWalletProvider } from "../lib/solWallet";
 
 const queryClient = new QueryClient();
 
@@ -14,7 +15,7 @@ export function Web3Provider({ children }: { children: ReactNode }) {
     <WagmiProvider config={wagmiConfig}>
       <QueryClientProvider client={queryClient}>
         <ToastProvider>
-          {children}
+          <SolWalletProvider>{children}</SolWalletProvider>
         </ToastProvider>
       </QueryClientProvider>
     </WagmiProvider>

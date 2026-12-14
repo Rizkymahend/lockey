@@ -7,8 +7,9 @@ import { parseUnits, parseEventLogs, toHex } from "viem";
 import { Rocket, X, Loader2, CheckCircle2, AlertCircle, Coins, Sparkles, ExternalLink } from "lucide-react";
 import { CONTRACT_ADDRESSES } from "@/config/chain";
 import { PONS_FACTORY_ABI, PONS_ROUTER_ABI } from "@/config/abis";
+import { PONS_V3, PONS_V3_FACTORY_ABI } from "@/config/ponsV3";
 import { ParsedTweet } from "@/app/api/x-feed/route";
-import { checkLogoBeforeLaunch } from "@/lib/logo";
+import { checkLogoBeforeLaunch, logoDisplayUrl } from "@/lib/logo";
 
 interface FastLaunchModalProps {
   tweet: ParsedTweet | null;
@@ -26,6 +27,8 @@ export function FastLaunchModal({ tweet, isOpen, onClose }: FastLaunchModalProps
   const [description, setDescription] = useState("");
   const [devBuyEth, setDevBuyEth] = useState("");
   const [creatorFeePercent, setCreatorFeePercent] = useState<number>(2); // Default 2%, same as /create
+  // Pons v2 (default, bonding curve) or v3 (instant Uniswap v4 pool), same choice as /create
+  const [ponsVersion, setPonsVersion] = useState<2 | 3>(2);
   const [website, setWebsite] = useState("");
   const [statusError, setStatusError] = useState<string | null>(null);
 
@@ -49,14 +52,22 @@ export function FastLaunchModal({ tweet, isOpen, onClose }: FastLaunchModalProps
     }
   }, [tweet]);
 
-  // Read Protocol Settings
-  const { data: launchFee } = useReadContract({
+  // Read Protocol Settings (v2 and v3 factories)
+  const { data: launchFeeV2 } = useReadContract({
     address: CONTRACT_ADDRESSES.factory,
     abi: PONS_FACTORY_ABI,
     functionName: "launchFee",
   });
+  const { data: launchFeeV3 } = useReadContract({ address: PONS_V3.factory, abi: PONS_V3_FACTORY_ABI, functionName: "launchFee" });
+  const { data: expectedEconomicsV3 } = useReadContract({
+    address: PONS_V3.factory,
+    abi: PONS_V3_FACTORY_ABI,
+    functionName: "previewLaunchEconomics",
+    args: [0n, "0x0000000000000000000000000000000000000000"],
+  });
+  const launchFee = ponsVersion === 3 ? launchFeeV3 : launchFeeV2;
 
-  const { data: expectedEconomics } = useReadContract({
+  const { data: expectedEconomicsV2 } = useReadContract({
     address: CONTRACT_ADDRESSES.factory,
     abi: PONS_FACTORY_ABI,
     functionName: "previewLaunchEconomics",
@@ -87,6 +98,12 @@ export function FastLaunchModal({ tweet, isOpen, onClose }: FastLaunchModalProps
           const args = parsedLogs[0].args as { token?: string; curve?: string };
           tokenAddr = args.token || null;
           curveAddr = args.curve || null;
+        }
+        if (!tokenAddr) {
+          // v3 launches emit TokenLaunchedInstant from the v3 factory and have no curve
+          const instant = parseEventLogs({ abi: PONS_V3_FACTORY_ABI, eventName: "TokenLaunchedInstant", logs: txReceipt.logs })
+            .find((l) => l.address.toLowerCase() === PONS_V3.factory.toLowerCase());
+          tokenAddr = instant?.args.token ?? null;
         }
       } catch (err) {
         console.warn("Could not parse TokenLaunched event from receipt:", err);
@@ -149,6 +166,7 @@ export function FastLaunchModal({ tweet, isOpen, onClose }: FastLaunchModalProps
 
     try {
       const salt = toHex(crypto.getRandomValues(new Uint8Array(32)));
+      const expectedEconomics = ponsVersion === 3 ? expectedEconomicsV3 : expectedEconomicsV2;
       const fallbackEconomics = expectedEconomics || "0x0000000000000000000000000000000000000000000000000000000000000000";
 
       const tokenParams = {
@@ -170,7 +188,15 @@ export function FastLaunchModal({ tweet, isOpen, onClose }: FastLaunchModalProps
         salt,
       };
 
-      if (parsedDevBuy > 0n) {
+      if (ponsVersion === 3) {
+        writeContract({
+          address: PONS_V3.factory,
+          abi: PONS_V3_FACTORY_ABI,
+          functionName: "launchTokenInstant",
+          args: [tokenParams, 0n, "0x0000000000000000000000000000000000000000", parsedDevBuy, 0n],
+          value: totalRequiredEth,
+        });
+      } else if (parsedDevBuy > 0n) {
         writeContract({
           address: CONTRACT_ADDRESSES.launchAndBuy,
           abi: PONS_ROUTER_ABI,
@@ -232,7 +258,7 @@ export function FastLaunchModal({ tweet, isOpen, onClose }: FastLaunchModalProps
                 Instant Narrative Launch
               </h2>
               <p className="text-xs text-zinc-400">
-                Deploying token on Robinhood Chain Pons v2
+                Deploying token on Robinhood Chain Pons v{ponsVersion}
               </p>
             </div>
           </div>
@@ -302,7 +328,7 @@ export function FastLaunchModal({ tweet, isOpen, onClose }: FastLaunchModalProps
               <div className="w-11 h-11 rounded-lg border border-yellow-500/40 bg-zinc-900 overflow-hidden shrink-0 flex items-center justify-center p-0.5">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={logoUrl || "/logo.png"}
+                  src={logoUrl ? logoDisplayUrl(logoUrl) : "/logo.png"}
                   alt="Preview"
                   className="w-full h-full object-cover rounded-md"
                   onError={(e) => {
@@ -332,6 +358,26 @@ export function FastLaunchModal({ tweet, isOpen, onClose }: FastLaunchModalProps
               placeholder="https://x.com/..."
               className="w-full px-3.5 py-2.5 rounded-lg bg-zinc-950 border border-zinc-700/80 text-xs font-mono text-zinc-200 focus:outline-none focus:border-yellow-400 transition-colors"
             />
+          </div>
+
+          {/* Pons version */}
+          <div className="grid grid-cols-2 gap-2">
+            {([
+              { v: 2 as const, label: "Pons v2", note: "Bonding curve" },
+              { v: 3 as const, label: "Pons v3", note: "Instant Uniswap v4 pool" },
+            ]).map((o) => (
+              <button
+                key={o.v}
+                type="button"
+                onClick={() => setPonsVersion(o.v)}
+                className={`py-2 px-3 rounded-lg border text-left transition ${
+                  ponsVersion === o.v ? "border-yellow-400 bg-yellow-400/10 text-yellow-300" : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-600"
+                }`}
+              >
+                <span className="block text-xs font-bold">{o.label}</span>
+                <span className="block text-[10px] font-mono opacity-70">{o.note}</span>
+              </button>
+            ))}
           </div>
 
           {/* Initial Dev Buy */}

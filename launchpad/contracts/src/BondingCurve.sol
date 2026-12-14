@@ -5,6 +5,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 
 import {IBondingCurve} from "./interfaces/IBondingCurve.sol";
 import {IFeeManager} from "./interfaces/IFeeManager.sol";
@@ -66,6 +67,7 @@ contract BondingCurve is IBondingCurve, ReentrancyGuard, Pausable {
     error BondingCurve__ZeroAddress();
     error BondingCurve__AlreadyInitialized();
     error BondingCurve__MigrationFailed();
+    error BondingCurve__UnsupportedQuoteDecimals();
 
     // ─── Events ───────────────────────────────────────────────────────────────
 
@@ -138,6 +140,9 @@ contract BondingCurve is IBondingCurve, ReentrancyGuard, Pausable {
 
     /// @notice MigrationManager contract address.
     address public immutable migrationManager;
+
+    /// @notice 10^(18 - quote decimals): normalizes spot price to 18-decimal quote units.
+    uint256 public immutable quoteScale;
 
     /// @notice Timestamp when this bonding curve was launched.
     uint256 public immutable override launchedAt;
@@ -215,6 +220,10 @@ contract BondingCurve is IBondingCurve, ReentrancyGuard, Pausable {
         protocolFeeBps = protocolFeeBps_;
         totalFeeBps = totalFee;
 
+        uint8 quoteDecimals = IERC20Metadata(quoteToken_).decimals();
+        if (quoteDecimals > 18) revert BondingCurve__UnsupportedQuoteDecimals();
+        quoteScale = 10 ** (18 - quoteDecimals);
+
         // Real reserves start at allocation (token) and zero (quote).
         realTokenReserve = bondingCurveAllocation_;
         realQuoteReserve = 0;
@@ -256,7 +265,8 @@ contract BondingCurve is IBondingCurve, ReentrancyGuard, Pausable {
         //             = eqr * PRICE_PRECISION * 1e12 / etr
         // Result: how many quote units (6 decimals) per token unit (18 decimals),
         // scaled by 1e18. Caller divides by 1e18 to get USDC per token.
-        priceScaled = (eqr * PRICE_PRECISION * 1e12) / etr;
+        // Quote tokens with 18 decimals (WHYPE on Elysium) use quoteScale = 1.
+        priceScaled = (eqr * PRICE_PRECISION * quoteScale) / etr;
     }
 
     /// @inheritdoc IBondingCurve

@@ -1,0 +1,1 @@
+[{"type": "function", "name": "get", "inputs": [{"name": "key", "type": "bytes32"}], "outputs": [{"name": "", "type": "address"}], "stateMutability": "view"}]

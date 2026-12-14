@@ -33,6 +33,13 @@ contract UniswapV4Adapter is IDexAdapter, IUnlockCallback {
     IPoolManager public immutable poolManager;
     IPositionManager public immutable positionManager;
     IAllowanceTransfer public immutable permit2;
+    /// @notice LockeyPoolGate hook: only this adapter may initialize LOCKEY graduation pools.
+    IHooks public immutable hooks;
+    /// @notice Deployer, allowed to wire the MigrationManager once.
+    address public immutable admin;
+
+    /// @notice The only caller allowed to create pools (pool creation sets the initial price).
+    address public migrationManager;
 
     // ─── Errors ───────────────────────────────────────────────────────────────
     error UniswapV4Adapter__ZeroAddress();
@@ -40,6 +47,7 @@ contract UniswapV4Adapter is IDexAdapter, IUnlockCallback {
     error UniswapV4Adapter__ZeroAmount();
     error UniswapV4Adapter__SlippageExceeded();
     error UniswapV4Adapter__Unauthorized();
+    error UniswapV4Adapter__AlreadySet();
 
     struct SwapCallbackData {
         address tokenIn;
@@ -52,14 +60,27 @@ contract UniswapV4Adapter is IDexAdapter, IUnlockCallback {
     constructor(
         address poolManager_,
         address positionManager_,
-        address permit2_
+        address permit2_,
+        address hooks_
     ) {
-        if (poolManager_ == address(0) || positionManager_ == address(0)) {
+        // Refuse to deploy against a chain without Uniswap v4: liquidity must never go anywhere else.
+        if (poolManager_.code.length == 0 || positionManager_.code.length == 0 || permit2_.code.length == 0) {
             revert UniswapV4Adapter__ZeroAddress();
         }
+        if (hooks_.code.length == 0) revert UniswapV4Adapter__ZeroAddress();
         poolManager = IPoolManager(poolManager_);
         positionManager = IPositionManager(positionManager_);
         permit2 = IAllowanceTransfer(permit2_);
+        hooks = IHooks(hooks_);
+        admin = msg.sender;
+    }
+
+    /// @notice One-time wiring (MigrationManager is deployed after the adapter).
+    function setMigrationManager(address migrationManager_) external {
+        if (msg.sender != admin) revert UniswapV4Adapter__Unauthorized();
+        if (migrationManager != address(0)) revert UniswapV4Adapter__AlreadySet();
+        if (migrationManager_ == address(0)) revert UniswapV4Adapter__ZeroAddress();
+        migrationManager = migrationManager_;
     }
 
     /// @inheritdoc IDexAdapter
@@ -68,23 +89,11 @@ contract UniswapV4Adapter is IDexAdapter, IUnlockCallback {
         override
         returns (LiquidityResult memory result)
     {
+        if (msg.sender != migrationManager) revert UniswapV4Adapter__Unauthorized();
+
         // ─── Pull tokens from caller (MigrationManager) ───────────────────────
         IERC20(params.token).safeTransferFrom(msg.sender, address(this), params.tokenAmount);
         IERC20(params.quoteToken).safeTransferFrom(msg.sender, address(this), params.quoteAmount);
-
-        // ─── Dev / Fallback Simulation Mode ───────────────────────────────────
-        // If running in local tests or if poolManager has no code
-        if (address(poolManager).code.length == 0 || address(poolManager) == address(0x1)) {
-            result.pool = address(uint160(uint256(keccak256(abi.encodePacked(params.token, params.quoteToken, params.feeTier)))));
-            result.lpTokenIdOrAmount = 1;
-            result.tokenAmountAdded = params.tokenAmount;
-            result.quoteAmountAdded = params.quoteAmount;
-
-            // Burn tokens directly to dead address
-            IERC20(params.token).safeTransfer(params.lpRecipient, params.tokenAmount);
-            IERC20(params.quoteToken).safeTransfer(params.lpRecipient, params.quoteAmount);
-            return result;
-        }
 
         // ─── Construct PoolKey ────────────────────────────────────────────────
         // Uniswap v4 requires currency0 < currency1
@@ -110,11 +119,12 @@ contract UniswapV4Adapter is IDexAdapter, IUnlockCallback {
             currency1: currency1,
             fee: params.feeTier,
             tickSpacing: TICK_SPACING,
-            hooks: IHooks(address(0))
+            hooks: hooks
         });
 
-        // ─── Initialize Pool in PoolManager (if not initialized) ───────────────
-        try poolManager.initialize(key, params.sqrtPriceX96) {} catch {}
+        // ─── Initialize Pool in PoolManager ───────────────────────────────────
+        // The gate hook guarantees nobody else could have initialized this pool first.
+        poolManager.initialize(key, params.sqrtPriceX96);
 
         // ─── Compute Full-Range Liquidity ─────────────────────────────────────
         int24 tickLower = (TickMath.minUsableTick(TICK_SPACING) / TICK_SPACING) * TICK_SPACING;
@@ -205,7 +215,7 @@ contract UniswapV4Adapter is IDexAdapter, IUnlockCallback {
             currency1: c1,
             fee: feeTier,
             tickSpacing: TICK_SPACING,
-            hooks: IHooks(address(0))
+            hooks: hooks
         });
 
         IPoolManager.SwapParams memory swapParams = IPoolManager.SwapParams({
@@ -277,7 +287,7 @@ contract UniswapV4Adapter is IDexAdapter, IUnlockCallback {
             currency1: currency1,
             fee: feeTier,
             tickSpacing: TICK_SPACING,
-            hooks: IHooks(address(0))
+            hooks: hooks
         });
         return address(uint160(uint256(PoolId.unwrap(key.toId()))));
     }

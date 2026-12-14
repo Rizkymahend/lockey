@@ -36,3 +36,16 @@ Thumbs.db
 next-env.d.ts
 .vscode/
 .idea/
+
+# local test tools (anvil fork, admin password, backups)
+/dev/
+
+# foundry
+launchpad/contracts/lib/
+launchpad/contracts/out/
+launchpad/contracts/cache/
+launchpad/contracts/broadcast/
+
+# local env backups and dev pid
+.env*.bak
+*.pid

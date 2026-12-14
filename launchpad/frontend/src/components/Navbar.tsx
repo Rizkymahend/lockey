@@ -2,9 +2,17 @@
 
 import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useAccount, useConnect, useDisconnect, useSwitchChain } from "wagmi";
 import { Wallet, AlertTriangle, ChevronDown, Coins, LogOut, Copy, Check } from "lucide-react";
-import { robinhoodChain } from "../config/chain";
+import { robinhoodChain, elysiumChain } from "../config/chain";
+import { SolWalletButton } from "./SolWalletButton";
+
+const CHAIN_TABS = [
+  { href: "/", label: "Robinhood", match: (p: string) => !p.startsWith("/elysium") && !p.startsWith("/solana") },
+  // the LOCKEY-curve Elysium board is hidden for now; Elysium launches go through Montra (/create?chain=montra)
+  { href: "/solana", label: "Solana", match: (p: string) => p.startsWith("/solana") },
+];
 
 export function Navbar() {
   const { address, isConnected, chain } = useAccount();
@@ -28,7 +36,12 @@ export function Navbar() {
     };
   }, []);
 
-  const isWrongNetwork = isConnected && chain?.id !== robinhoodChain.id;
+  const pathname = usePathname() || "/";
+  const onSolana = pathname.startsWith("/solana");
+  const onCreate = pathname.startsWith("/create") || pathname.startsWith("/creator-dashboard");
+  // /create and the dashboard switch chains themselves; every other page belongs to one chain
+  const expectedChain = pathname.startsWith("/elysium") ? elysiumChain : robinhoodChain;
+  const isWrongNetwork = isConnected && !onCreate && chain?.id !== expectedChain.id;
 
   return (
     <header className="sticky top-0 z-50 bg-[#090a0f]/95 backdrop-blur-md border-b border-zinc-800 shadow-sm">
@@ -46,16 +59,33 @@ export function Navbar() {
             </span>
           </Link>
 
+          <nav className="hidden sm:flex items-center gap-1 p-1 rounded-lg bg-zinc-900/80 border border-zinc-800">
+            {CHAIN_TABS.map((t) => (
+              <Link
+                key={t.href}
+                href={t.href}
+                className={`px-3 py-1 rounded-md text-xs font-semibold transition ${t.match(pathname) ? "bg-yellow-400 text-black" : "text-zinc-400 hover:text-white"}`}
+              >
+                {t.label}
+              </Link>
+            ))}
+          </nav>
         </div>
 
         <div className="flex items-center space-x-3">
+          <Link
+            href={`/create${pathname.startsWith("/elysium") ? "?chain=montra" : onSolana ? "?chain=solana" : ""}`}
+            className="hidden md:inline-flex px-3 py-1.5 text-xs font-semibold rounded-lg border border-yellow-400/40 text-yellow-300 hover:bg-yellow-400/10"
+          >
+            + Launch
+          </Link>
+          {(onSolana || onCreate) && <SolWalletButton />}
 
-
-          {isConnected ? (
+          {onSolana ? null : isConnected ? (
             <div className="flex items-center space-x-2">
               {isWrongNetwork && (
                 <button
-                  onClick={() => switchChain?.({ chainId: robinhoodChain.id })}
+                  onClick={() => switchChain?.({ chainId: expectedChain.id })}
                   className="flex items-center space-x-1.5 px-3 py-1.5 bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 border border-rose-500/40 rounded-lg text-xs font-semibold"
                 >
                   <AlertTriangle className="w-3.5 h-3.5" />

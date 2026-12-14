@@ -51,6 +51,7 @@ export const PONS_CURVE_ABI = parseAbi([
   "function quoteFeeBalance() view returns (uint256)",
   "function creatorTaxBalance() view returns (uint256)",
   "function sweepFees(uint256 minBuybackTokensOut)",
+  "error InternalSwapRequiresOperator()",
   "event CurveBuy(address indexed buyer, address indexed recipient, uint256 quoteIn, uint256 tokensOut, uint256 fee, uint256 tax)",
   "event CurveSell(address indexed seller, address indexed recipient, uint256 tokensIn, uint256 quoteOut, uint256 fee, uint256 tax)",
   "event CurveBuyRefunded(address indexed buyer, uint256 quoteRefunded)",
@@ -104,4 +105,59 @@ export const BONDING_CURVE_ABI = PONS_CURVE_ABI;
 export const FEE_MANAGER_ABI = PONS_FEE_ESCROW_ABI;
 export const UNISWAP_V4_ADAPTER_ABI = parseAbi([
   "function swap(address tokenIn, address tokenOut, uint24 feeTier, uint256 amountIn, uint256 minAmountOut, address recipient) returns (uint256 amountOut)"
+]);
+
+// ─── LOCKEY contracts on Elysium (launchpad/contracts) ───────────────────────
+
+export const ELY_FACTORY_ABI = parseAbi([
+  "struct TokenParams { string name; string symbol; uint256 totalSupply; string metadataURI; address quoteToken; uint24 poolFeeTier; uint16 creatorFeeBps; }",
+  "function createToken(TokenParams params) returns (address token, address curve)",
+  "function createTokenAndBuy(TokenParams params, uint256 quoteAmountIn, uint256 minTokensOut) payable returns (address token, address curve, uint256 tokensOut)",
+  "function totalTokens() view returns (uint256)",
+  "function getTokens(uint256 offset, uint256 limit) view returns (address[])",
+  "function getCreatorTokens(address creator) view returns (address[])",
+  "function getCurve(address token) view returns (address)",
+  "function maxCreatorFeeBps() view returns (uint256)",
+  "function protocolFeeBps() view returns (uint256)",
+  "function graduationMarketCapTarget() view returns (uint256)",
+  "function initialMarketCapTarget() view returns (uint256)",
+  "event TokenCreated(address indexed token, address indexed curve, address indexed creator, string name, string symbol, uint256 totalSupply, address quoteToken, string metadataURI, uint256 timestamp)",
+]);
+
+export const ELY_CURVE_ABI = parseAbi([
+  "struct BuyQuote { uint256 tokensOut; uint256 feeAmount; uint256 priceImpactBps; uint256 newMarketCap; }",
+  "struct SellQuote { uint256 quoteOut; uint256 feeAmount; uint256 priceImpactBps; uint256 newMarketCap; }",
+  "function quoteBuyWithRecipient(uint256 quoteAmountIn, address recipient) view returns (BuyQuote)",
+  "function quoteSell(uint256 tokenAmountIn) view returns (SellQuote)",
+  "function getMarketCap() view returns (uint256)",
+  "function getCurrentPrice() view returns (uint256)",
+  "function getProgress() view returns (uint256)",
+  "function status() view returns (uint8)",
+  "function creator() view returns (address)",
+  "function creatorFeeBps() view returns (uint256)",
+  "function launchedAt() view returns (uint256)",
+  "function realQuoteReserve() view returns (uint256)",
+  "event TokenBought(address indexed token, address indexed buyer, uint256 quoteIn, uint256 tokensOut, uint256 creatorFee, uint256 protocolFee, uint256 newMarketCap, uint256 newPrice)",
+  "event TokenSold(address indexed token, address indexed seller, uint256 tokensIn, uint256 quoteOut, uint256 creatorFee, uint256 protocolFee, uint256 newMarketCap, uint256 newPrice)",
+]);
+
+export const ELY_ROUTER_ABI = parseAbi([
+  "function buy(address token, uint256 minTokensOut, uint256 deadline) payable returns (uint256 tokensOut)",
+  "function sell(address token, uint256 tokenAmountIn, uint256 minNativeOut, uint256 deadline) returns (uint256 nativeOut)",
+  "event NativeBuy(address indexed token, address indexed buyer, uint256 nativeIn, uint256 tokensOut, bool graduated)",
+  "event NativeSell(address indexed token, address indexed seller, uint256 tokensIn, uint256 nativeOut, bool graduated)",
+]);
+
+export const ELY_FEE_MANAGER_ABI = parseAbi([
+  "function claimableCreatorFees(address token, address creator) view returns (uint256)",
+  "function claimCreatorFeesMultiple(address[] tokens)",
+]);
+
+export const ERC20_MINI_ABI = parseAbi([
+  "function balanceOf(address) view returns (uint256)",
+  "function allowance(address owner, address spender) view returns (uint256)",
+  "function approve(address spender, uint256 amount) returns (bool)",
+  "function metadataURI() view returns (string)",
+  "function name() view returns (string)",
+  "function symbol() view returns (string)",
 ]);

@@ -7,8 +7,23 @@ import { formatUnits, parseUnits, parseEventLogs, toHex, isAddress, getAddress }
 import { Rocket, Info, AlertCircle, CheckCircle2, Sparkles, UploadCloud, X, Loader2, Coins, Globe, MessageSquare, Send } from "lucide-react";
 import { CONTRACT_ADDRESSES } from "@/config/chain";
 import { PONS_FACTORY_ABI, PONS_ROUTER_ABI } from "@/config/abis";
+import { PONS_V3, PONS_V3_FACTORY_ABI } from "@/config/ponsV3";
 import { useToast } from "@/components/Toast";
 import { checkLogoBeforeLaunch, logoDisplayUrl, logoProblem } from "@/lib/logo";
+import { useMultiChainLaunch, type LaunchChain } from "@/lib/launch/useMultiChainLaunch";
+import { useSolWallet } from "@/lib/solWallet";
+import { elysiumChain, elysiumLive } from "@/config/chain";
+import { MONTRA_FALLBACK_ROWS } from "@/config/montra-menu";
+
+const CHAINS: { key: LaunchChain; label: string; unit: string; note: string; hidden?: boolean }[] = [
+  { key: "robinhood", label: "Robinhood Chain", unit: "ETH", note: "Pons v2 / v3" },
+  // LOCKEY's own Elysium curve is hidden for now (Montra is where Elysium buyers are); its code stays in place
+  { key: "elysium", label: "Elysium", unit: "HYPE", note: "LOCKEY curve", hidden: true },
+  { key: "montra", label: "Elysium · Montra", unit: "HYPE", note: "Montra launchpad" },
+  { key: "solana", label: "Solana", unit: "SOL", note: "Meteora DBC" },
+];
+const snipeLabel = (s: number) => (s === 0 ? "Off" : s < 60 ? `${s}s` : `${s / 60}m`);
+type SolTier = { feeBps: number; total: number; creator: number; platform: number; live: boolean };
 
 const DRAFT_KEY = "lockey_create_draft";
 
@@ -16,6 +31,23 @@ export default function CreateTokenPage() {
   const router = useRouter();
   const toast = useToast();
   const { isConnected, address } = useAccount();
+  const sol = useSolWallet();
+  const multi = useMultiChainLaunch();
+  const [chainKey, setChainKey] = useState<LaunchChain>("robinhood");
+  const [solTiers, setSolTiers] = useState<SolTier[]>([]);
+  const [solFeeBps, setSolFeeBps] = useState(100);
+  const [elyRoyaltyBps, setElyRoyaltyBps] = useState(200); // Elysium creator royalty, 0–2%
+  // the verified menu shows at once; the live one from /api/montra replaces it
+  const [montraRows, setMontraRows] = useState(MONTRA_FALLBACK_ROWS);
+  const [montraLive, setMontraLive] = useState(false);
+  const [montraError, setMontraError] = useState<string | null>(null);
+  const [montraFee, setMontraFee] = useState(3); // tier the user chose: 3% → creator 2.6%
+  const [montraSnipe, setMontraSnipe] = useState(30); // anti-snipe window in seconds (0 = off)
+  const [solCluster, setSolCluster] = useState("");
+  const [solBalance, setSolBalance] = useState<number | null>(null);
+  const [multiBusy, setMultiBusy] = useState(false);
+  const isEvm = chainKey !== "solana";
+  const unit = CHAINS.find((c) => c.key === chainKey)!.unit;
 
   const [name, setName] = useState("");
   const [symbol, setSymbol] = useState("");
@@ -30,6 +62,8 @@ export default function CreateTokenPage() {
   const [creatorFeePercent, setCreatorFeePercent] = useState<number>(2); // Default 2%: best median creator tax in the 30-day Pons data
   // Pons native buyback: part of the swept fees buys the token back on-chain (verifiable by holders)
   const [buyback, setBuyback] = useState(false);
+  // Pons v2 (default): bonding curve that graduates to Uniswap v4. v3: token + Uniswap v4 pool in one tx, no curve
+  const [ponsVersion, setPonsVersion] = useState<2 | 3>(2);
   // Wallet that receives the royalties (empty = the launching wallet). Written on-chain, can't be changed later.
   const [feeRecipient, setFeeRecipient] = useState("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -74,8 +108,18 @@ export default function CreateTokenPage() {
         setLogoLink(qLogo);
         setUploadError(logoProblem(qLogo));
       }
+      const qChain = searchParams.get("chain");
+      // old ?chain=elysium links now open Montra, the visible Elysium option
+      if (qChain === "elysium" || qChain === "montra") setChainKey("montra");
+      if (qChain === "solana") setChainKey(qChain);
+      const qTier = Number(searchParams.get("tier"));
+      if (qTier > 0) setMontraFee(qTier);
+      const qSnipe = searchParams.get("snipe");
+      if (qSnipe !== null && Number(qSnipe) >= 0) setMontraSnipe(Number(qSnipe));
       const qRecipient = searchParams.get("recipient");
       if (qRecipient) setFeeRecipient(qRecipient);
+      if (searchParams.get("buyback") === "1") setBuyback(true);
+      if (searchParams.get("pons") === "v3") setPonsVersion(3);
       if (qTwitter) setTwitter(qTwitter);
       if (qWebsite) {
         setWebsite(qWebsite);
@@ -95,6 +139,36 @@ export default function CreateTokenPage() {
       else localStorage.removeItem(DRAFT_KEY);
     } catch {}
   }, [draftReady, name, symbol, description, imageUrl, website, twitter, telegram, discord]);
+
+  useEffect(() => {
+    if (chainKey !== "solana") return;
+    fetch("/api/sol/config").then((r) => r.json()).then((c) => {
+      setSolCluster(c.cluster || "");
+      const tiers: SolTier[] = c.tiers || [];
+      setSolTiers(tiers);
+      const firstLive = tiers.find((t) => t.live);
+      if (firstLive) setSolFeeBps((cur) => (tiers.some((t) => t.live && t.feeBps === cur) ? cur : firstLive.feeBps));
+    }).catch(() => setSolTiers([]));
+  }, [chainKey]);
+
+  useEffect(() => {
+    if (chainKey !== "montra" || montraLive) return;
+    setMontraError(null);
+    fetch("/api/montra").then((r) => r.json()).then((j) => {
+      if (j.error) throw new Error(j.error);
+      if (j.rows?.length) setMontraRows(j.rows);
+      setMontraLive(true);
+    }).catch(() => setMontraError("Could not refresh Montra's menu just now; the launch checks it again before you sign."));
+  }, [chainKey, montraLive]);
+
+  const montraRow = montraRows.find((r) => r.feePct === montraFee && r.antiSnipeSec === montraSnipe);
+  const montraFees = Array.from(new Set(montraRows.map((r) => r.feePct))).sort((a, b) => a - b);
+  const montraSnipes = Array.from(new Set(montraRows.filter((r) => r.feePct === montraFee).map((r) => r.antiSnipeSec))).sort((a, b) => a - b);
+
+  useEffect(() => {
+    if (chainKey !== "solana" || !sol.address) { setSolBalance(null); return; }
+    fetch(`/api/sol/balance/${sol.address}`).then((r) => r.json()).then((j) => setSolBalance(typeof j.sol === "number" ? j.sol : null)).catch(() => {});
+  }, [chainKey, sol.address]);
 
   const uploadToPinata = async (file: File) => {
     setIsUploadingImage(true);
@@ -202,22 +276,39 @@ export default function CreateTokenPage() {
     setUploadError(null);
   };
 
-  // Read Protocol Settings from Pons Factory
-  const { data: launchFee } = useReadContract({
+  // Read Protocol Settings from the Pons v2 and v3 factories
+  const { data: launchFeeV2 } = useReadContract({
     address: CONTRACT_ADDRESSES.factory,
     abi: PONS_FACTORY_ABI,
     functionName: "launchFee",
   });
 
-  const { data: expectedEconomics } = useReadContract({
+  const { data: expectedEconomicsV2 } = useReadContract({
     address: CONTRACT_ADDRESSES.factory,
     abi: PONS_FACTORY_ABI,
     functionName: "previewLaunchEconomics",
     args: [0n, "0x0000000000000000000000000000000000000000"],
   });
 
+  const { data: launchFeeV3 } = useReadContract({
+    address: PONS_V3.factory,
+    abi: PONS_V3_FACTORY_ABI,
+    functionName: "launchFee",
+  });
+
+  const { data: expectedEconomicsV3 } = useReadContract({
+    address: PONS_V3.factory,
+    abi: PONS_V3_FACTORY_ABI,
+    functionName: "previewLaunchEconomics",
+    args: [0n, "0x0000000000000000000000000000000000000000"],
+  });
+
+  const launchFee = ponsVersion === 3 ? launchFeeV3 : launchFeeV2;
+  const expectedEconomics = ponsVersion === 3 ? expectedEconomicsV3 : expectedEconomicsV2;
+
   const { data: userEthBalance } = useBalance({
     address: address,
+    chainId: chainKey === "elysium" || chainKey === "montra" ? elysiumChain.id : undefined,
   });
 
   const { writeContract, data: txHash, isPending: isSubmitting } = useWriteContract();
@@ -239,11 +330,15 @@ export default function CreateTokenPage() {
           tokenAddr = parsedLogs[0].args.token;
           curveAddr = parsedLogs[0].args.curve || null;
         }
+        // v3 launches emit TokenLaunchedInstant from the v3 factory and have no curve
+        const instant = parseEventLogs({ abi: PONS_V3_FACTORY_ABI, eventName: "TokenLaunchedInstant", logs: txReceipt.logs })
+          .find((l) => l.address.toLowerCase() === PONS_V3.factory.toLowerCase());
+        if (!tokenAddr && instant?.args.token) tokenAddr = instant.args.token;
       } catch (err) {
         console.warn("Error parsing TokenLaunched event:", err);
       }
 
-      if (!tokenAddr) {
+      if (!tokenAddr && ponsVersion === 2) {
         const factoryAddr = CONTRACT_ADDRESSES.factory.toLowerCase();
         for (const log of txReceipt.logs) {
           if (log.address.toLowerCase() === factoryAddr && log.topics[1]) {
@@ -298,7 +393,7 @@ export default function CreateTokenPage() {
 
         toast.success(
           "Token Launched Successfully via Lockey!",
-          "Entering live token curve trading page...",
+          curveAddr ? "Entering live token curve trading page..." : "Entering the token's live pool page...",
           txHash
         );
 
@@ -312,24 +407,60 @@ export default function CreateTokenPage() {
         return () => clearTimeout(timer);
       }
     }
-  }, [isCreated, txReceipt, txHash, router, toast, address, name, symbol, imageUrl, description]);
+  }, [isCreated, txReceipt, txHash, router, toast, address, name, symbol, imageUrl, description, ponsVersion]);
 
   // Dev Buy Calculations
   const parsedDevBuy = devBuyAmount && Number(devBuyAmount) > 0
     ? parseUnits(devBuyAmount, 18)
     : 0n;
 
-  const currentLaunchFee = launchFee ?? parseUnits("0.0005", 18);
+  // Pons charges a launch fee; LOCKEY on Elysium and Solana only cost gas / rent
+  const currentLaunchFee = chainKey === "robinhood" ? (launchFee ?? parseUnits("0.0005", 18)) : 0n;
   const totalRequiredEth = currentLaunchFee + parsedDevBuy;
 
-  const isInsufficientEth =
-    userEthBalance && userEthBalance.value < totalRequiredEth;
+  const isInsufficientEth = isEvm
+    ? Boolean(userEthBalance && userEthBalance.value < totalRequiredEth)
+    : solBalance !== null && solBalance < Number(devBuyAmount || 0) + 0.03;
+  const walletReady = isEvm ? isConnected : Boolean(sol.address);
+  const chainOpen = chainKey === "robinhood"
+    || (chainKey === "elysium" ? elysiumLive : chainKey === "montra" ? Boolean(montraRow) : solTiers.some((t) => t.live));
+
+  // Elysium + Solana: metadata to IPFS, the wallet signs, then open the token page
+  const handleMultiChainDeploy = async () => {
+    setIsCheckingLogo(true);
+    const logoError = await checkLogoBeforeLaunch(imageUrl);
+    setIsCheckingLogo(false);
+    if (logoError) { setErrorMessage(logoError); return; }
+    setMultiBusy(true);
+    try {
+      const target = chainKey as Exclude<LaunchChain, "robinhood">;
+      const res = await multi.launch(target, {
+        name: name.trim(), symbol: symbol.trim(), description, image: imageUrl.trim(),
+        website, twitter, telegram, discord, devBuy: devBuyAmount, solFeeBps, elyRoyaltyBps, montraConfigId: montraRow?.id,
+      });
+      try { localStorage.removeItem(DRAFT_KEY); } catch {}
+      toast.success("Token launched via LOCKEY!", `Live on ${CHAINS.find((c) => c.key === chainKey)!.label}. Opening the token page…`);
+      if (target === "montra") {
+        // Montra tokens live on Montra's own token page
+        window.location.href = `https://montraxyz.com/token/${res.address.toLowerCase()}`;
+      } else {
+        router.push(`/${target}/token/${res.address}`);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message.split("\n")[0] : "Launch failed.";
+      setErrorMessage(msg);
+      toast.error("Launch failed", msg);
+    } finally {
+      setMultiBusy(false);
+    }
+  };
 
   const handleDeploy = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
 
     if (!name || !symbol) return;
+    if (chainKey !== "robinhood") return handleMultiChainDeploy();
     if (!address) {
       setErrorMessage("Please connect your Web3 wallet first.");
       return;
@@ -374,7 +505,22 @@ export default function CreateTokenPage() {
         salt,
       };
 
-      if (parsedDevBuy > 0n) {
+      if (ponsVersion === 3) {
+        // One call: token + locked Uniswap v4 pool, and the opening buy (no snipe tax or fees on it). Value must be exact.
+        writeContract({
+          address: PONS_V3.factory,
+          abi: PONS_V3_FACTORY_ABI,
+          functionName: "launchTokenInstant",
+          args: [
+            tokenParams,
+            0n, // launchConfigId 0 (default config)
+            "0x0000000000000000000000000000000000000000", // native ETH pairToken
+            parsedDevBuy,
+            0n, // minDevBuyOut
+          ],
+          value: totalRequiredEth,
+        });
+      } else if (parsedDevBuy > 0n) {
         writeContract({
           address: CONTRACT_ADDRESSES.launchAndBuy,
           abi: PONS_ROUTER_ABI,
@@ -417,15 +563,59 @@ export default function CreateTokenPage() {
       <div className="space-y-2">
         <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-md bg-yellow-400/10 text-yellow-400 text-xs font-mono font-bold tracking-wide border border-yellow-400/30">
           <Sparkles className="w-4 h-4 text-yellow-400" />
-          <span>Creator Blueprint • Pons v2 on Robinhood Chain</span>
+          <span>Creator Blueprint • {chainKey === "robinhood" ? `Pons v${ponsVersion} on Robinhood Chain` : chainKey === "elysium" ? "LOCKEY curve on Elysium" : chainKey === "montra" ? "Montra on Elysium" : "Meteora DBC on Solana"}</span>
         </div>
         <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight flex items-center space-x-2">
           <span>Launch Meme Token</span>
           <span className="text-3xl">🚀</span>
         </h1>
         <p className="text-sm text-zinc-400">
-          Deploy token with automated bonding curve &amp; liquidity migration to Uniswap v4 on Robinhood Chain (Zero-Rug Guarantee).
+          {chainKey === "montra"
+            ? "Launch on Montra, the main launchpad on Elysium: one transaction makes the token and its Uniswap v4 pool, with all liquidity locked from the first block."
+            : chainKey === "solana"
+            ? "Deploy a Solana token on a Meteora bonding curve. At graduation all liquidity moves to a Meteora DAMM v2 pool and is locked forever."
+            : chainKey === "robinhood" && ponsVersion === 3
+            ? "Launch on Pons v3: one transaction makes the token and its own Uniswap v4 pool with the whole supply locked forever. No bonding curve, it trades on the pool from the first block."
+            : `Deploy token with automated bonding curve & liquidity migration to Uniswap v4 on ${chainKey === "elysium" ? "Elysium" : "Robinhood Chain"} (Zero-Rug Guarantee).`}
         </p>
+
+        {/* Chain picker */}
+        <div className="grid grid-cols-3 gap-2 pt-3 max-w-2xl">
+          {CHAINS.filter((c) => !c.hidden).map((c) => (
+            <button
+              key={c.key}
+              type="button"
+              onClick={() => { setChainKey(c.key); setErrorMessage(null); }}
+              className={`py-2 px-3 rounded-lg border text-left transition ${
+                chainKey === c.key ? "border-yellow-400 bg-yellow-400/10 text-yellow-300" : "border-zinc-800 bg-[#121318] text-zinc-300 hover:border-zinc-600"
+              }`}
+            >
+              <span className="block text-sm font-bold">{c.label}</span>
+              <span className="block text-[11px] font-mono opacity-70">{c.note} · {c.unit}</span>
+            </button>
+          ))}
+        </div>
+
+        {chainKey === "robinhood" && (
+          <div className="grid grid-cols-2 gap-2 pt-2 max-w-md">
+            {([
+              { v: 2 as const, label: "Pons v2", note: "Bonding curve, graduates" },
+              { v: 3 as const, label: "Pons v3", note: "Instant Uniswap v4 pool" },
+            ]).map((o) => (
+              <button
+                key={o.v}
+                type="button"
+                onClick={() => { setPonsVersion(o.v); setErrorMessage(null); }}
+                className={`py-2 px-3 rounded-lg border text-left transition ${
+                  ponsVersion === o.v ? "border-yellow-400 bg-yellow-400/10 text-yellow-300" : "border-zinc-800 bg-[#121318] text-zinc-300 hover:border-zinc-600"
+                }`}
+              >
+                <span className="block text-sm font-bold">{o.label}</span>
+                <span className="block text-[11px] font-mono opacity-70">{o.note}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -461,6 +651,8 @@ export default function CreateTokenPage() {
               />
             </div>
 
+            {chainKey === "robinhood" ? (
+              <>
             {/* Creator Fee Royalty Stamps */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -473,7 +665,7 @@ export default function CreateTokenPage() {
               </div>
               
               <p className="text-xs font-hand text-slate-400">
-                Royalties collect on every buy & sell on the bonding curve (max 10%). They are swept to the Pons fee escrow and you claim them from there:
+                Royalties collect on every buy & sell {ponsVersion === 3 ? "in the token's pool" : "on the bonding curve"} (max 10%). They are swept to the Pons fee escrow and you claim them from there:
               </p>
 
               <div className="grid grid-cols-5 gap-2.5 pt-1">
@@ -519,6 +711,103 @@ export default function CreateTokenPage() {
             </div>
 
 
+
+              </>
+            ) : chainKey === "montra" ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <label className="block text-base font-hand font-bold text-slate-200">Trading Fee Tier *</label>
+                  {montraRow && <span className="text-sm font-mono text-yellow-300 font-bold">you get {montraRow.creatorPct}% → {montraRow.creatorPctLater}%</span>}
+                </div>
+                <p className="text-xs font-hand text-slate-400">Every buy &amp; sell pays this fee in HYPE. Montra keeps 0.4%, the rest is yours (a little less once the pool&apos;s LP fee turns on). Fixed at launch.</p>
+                <div className="grid grid-cols-5 gap-2.5">
+                  {montraFees.map((fee) => (
+                    <button
+                      key={fee}
+                      type="button"
+                      onClick={() => {
+                        setMontraFee(fee);
+                        // keep the chosen anti-snipe window when the new tier offers it, else switch it off
+                        if (!montraRows.some((r) => r.feePct === fee && r.antiSnipeSec === montraSnipe)) setMontraSnipe(0);
+                      }}
+                      className={`py-2 rounded-sketch font-bold font-hand transition flex flex-col items-center ${montraFee === fee ? "sketch-btn-primary text-slate-950" : "sketch-btn-secondary text-slate-300"}`}
+                    >
+                      <span className="text-base">{fee}%</span>
+                      <span className="text-[10px] opacity-80">you {montraRows.find((r) => r.feePct === fee)?.creatorPct ?? "…"}%</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <label className="text-sm font-hand font-bold text-slate-300">Anti-snipe window</label>
+                  <div className="flex flex-wrap gap-1.5 justify-end">
+                    {montraSnipes.map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => setMontraSnipe(sec)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-mono ${montraSnipe === sec ? "bg-yellow-400 text-black font-bold" : "border border-zinc-700 text-zinc-300"}`}
+                      >
+                        {snipeLabel(sec)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="text-xs font-hand text-slate-400">Bot buys right after launch pay up to 99%, falling to your fee over this window; the extra goes to you. Your own dev buy and all sales never pay it.</p>
+                {montraError && <p className="text-xs font-hand text-rose-300 font-bold">{montraError}</p>}
+                {montraRows.length > 0 && !montraRow && <p className="text-xs font-hand text-rose-300 font-bold">This fee + window combination is not offered by Montra. Pick another window.</p>}
+              </div>
+            ) : chainKey === "elysium" ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="block text-base font-hand font-bold text-slate-200">Creator Trading Royalty *</label>
+                  <span className="text-sm font-mono text-yellow-300 font-bold">{elyRoyaltyBps / 100}% ({elyRoyaltyBps} bps)</span>
+                </div>
+                <p className="text-xs font-hand text-slate-400">Your cut of every buy &amp; sell on the curve, paid in HYPE (max 2%). LOCKEY adds 0.3%. Written on-chain, can&apos;t be changed after launch.</p>
+                <div className="grid grid-cols-5 gap-2.5 pt-1">
+                  {[0, 50, 100, 150, 200].map((bps) => (
+                    <button
+                      key={bps}
+                      type="button"
+                      onClick={() => setElyRoyaltyBps(bps)}
+                      className={`py-2 rounded-sketch font-bold font-hand transition flex flex-col items-center ${elyRoyaltyBps === bps ? "sketch-btn-primary text-slate-950" : "sketch-btn-secondary text-slate-300"}`}
+                    >
+                      <span className="text-base">{bps / 100}%</span>
+                      <span className="text-[10px] opacity-80">Royalty</span>
+                    </button>
+                  ))}
+                </div>
+              <div className="p-4 sketch-surface space-y-1.5 text-xs font-hand text-slate-300">
+                <p>Traders pay {(elyRoyaltyBps + 30) / 100}% per trade in total: {elyRoyaltyBps / 100}% to you, 0.3% to LOCKEY. Claim yours any time in the Creator Dashboard.</p>
+                <p>At ~650 HYPE market cap the curve graduates: liquidity goes to a Uniswap v4 pool on Elysium and the LP is burned (locked forever).</p>
+                {!elysiumLive && <p className="text-rose-300 font-bold">LOCKEY on Elysium is not deployed yet — launching opens after the contracts go live.</p>}
+              </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="block text-base font-hand font-bold text-slate-200">Trading Fee *</label>
+                  {solCluster === "devnet" && <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-sky-400/10 text-sky-300 border border-sky-400/30">DEVNET</span>}
+                </div>
+                <p className="text-xs font-hand text-slate-400">Total fee on every curve trade, paid in SOL. Your share is collected in the Creator Dashboard.</p>
+                <div className="grid grid-cols-3 gap-2.5 pt-1">
+                  {(solTiers.length ? solTiers : [{ feeBps: 100, total: 1, creator: 0.304, platform: 0.496, live: false }]).map((t) => (
+                    <button
+                      key={t.feeBps}
+                      type="button"
+                      disabled={!t.live}
+                      onClick={() => setSolFeeBps(t.feeBps)}
+                      className={`py-2 rounded-sketch font-hand transition flex flex-col items-center disabled:opacity-40 ${
+                        solFeeBps === t.feeBps ? "sketch-btn-primary text-slate-950 font-bold" : "sketch-btn-secondary text-slate-300"
+                      }`}
+                    >
+                      <span className="text-base font-bold">{t.total}%</span>
+                      <span className="text-[10px] opacity-80">you get {t.creator}%</span>
+                    </button>
+                  ))}
+                </div>
+                {!solTiers.some((t) => t.live) && <p className="text-xs font-hand text-rose-300 font-bold">Solana launching opens after the LOCKEY fee configs are created (admin).</p>}
+              </div>
+            )}
 
             <div>
               <label className="block text-base font-hand font-bold text-slate-200 mb-1">
@@ -705,12 +994,18 @@ export default function CreateTokenPage() {
                   <span>Initial Dev Buy (Optional)</span>
                 </label>
                 <span className="text-xs text-slate-400 font-mono">
-                  Balance: {userEthBalance ? `${Number(formatUnits(userEthBalance.value, 18)).toFixed(4)} ETH` : "0.00 ETH"}
+                  Balance: {isEvm
+                    ? (userEthBalance ? `${Number(formatUnits(userEthBalance.value, 18)).toFixed(4)} ${unit}` : `0.00 ${unit}`)
+                    : (solBalance !== null ? `${solBalance.toFixed(4)} SOL` : "— SOL")}
                 </span>
               </div>
               
               <p className="text-xs font-hand text-slate-400 leading-relaxed">
-                Purchase tokens atomically during deployment via Pons v2 <code>launchAndBuy</code> router (snipe tax free).
+                {chainKey === "robinhood"
+                  ? ponsVersion === 3
+                    ? <>Opening buy in the same transaction via Pons v3 <code>launchTokenInstant</code> (no snipe tax, no fees).</>
+                    : <>Purchase tokens atomically during deployment via Pons v2 <code>launchAndBuy</code> router (snipe tax free).</>
+                  : "Buy your own coin in the same transaction as the launch, before anyone else can (no snipe tax for the creator)."}
               </p>
 
               <div className="relative">
@@ -718,7 +1013,7 @@ export default function CreateTokenPage() {
                   type="number"
                   step="0.001"
                   min="0"
-                  placeholder="0.0 (ETH)"
+                  placeholder={`0.0 (${unit})`}
                   value={devBuyAmount}
                   onChange={(e) => setDevBuyAmount(e.target.value)}
                   className="w-full px-4 py-2.5 sketch-inset text-sm text-white font-mono placeholder:text-slate-500 focus:outline-none"
@@ -726,6 +1021,10 @@ export default function CreateTokenPage() {
                 <button
                   type="button"
                   onClick={() => {
+                    if (!isEvm) {
+                      if (solBalance && solBalance > 0.05) setDevBuyAmount((solBalance - 0.05).toFixed(4));
+                      return;
+                    }
                     if (userEthBalance && userEthBalance.value > currentLaunchFee) {
                       const safeMax = userEthBalance.value - currentLaunchFee - parseUnits("0.001", 18);
                       if (safeMax > 0n) {
@@ -745,24 +1044,24 @@ export default function CreateTokenPage() {
               <div className="flex justify-between items-center text-slate-300 text-sm">
                 <span className="flex items-center space-x-1.5">
                   <Info className="w-4 h-4 text-sky-400" />
-                  <span>Pons Protocol Launch Fee</span>
+                  <span>{chainKey === "robinhood" ? "Pons Protocol Launch Fee" : chainKey === "elysium" ? "LOCKEY Launch Fee (gas only)" : chainKey === "montra" ? "Montra Launch Fee (gas only)" : "LOCKEY Launch Fee (rent ~0.03 SOL)"}</span>
                 </span>
                 <span className="font-mono font-bold text-white">
-                  {formatUnits(currentLaunchFee, 18)} ETH
+                  {formatUnits(currentLaunchFee, 18)} {unit}
                 </span>
               </div>
               {parsedDevBuy > 0n && (
                 <div className="flex justify-between items-center text-slate-300 text-sm">
                   <span>Initial Dev Buy</span>
                   <span className="font-mono font-bold text-yellow-300">
-                    {formatUnits(parsedDevBuy, 18)} ETH
+                    {formatUnits(parsedDevBuy, 18)} {unit}
                   </span>
                 </div>
               )}
               <div className="flex justify-between items-center text-slate-200 pt-2 border-t border-slate-700 text-sm">
-                <span className="font-bold">Total ETH Required</span>
+                <span className="font-bold">Total {unit} Required</span>
                 <span className="font-mono font-bold text-emerald-400 text-base">
-                  {formatUnits(totalRequiredEth, 18)} ETH
+                  {formatUnits(totalRequiredEth, 18)} {unit}
                 </span>
               </div>
             </div>
@@ -770,7 +1069,7 @@ export default function CreateTokenPage() {
             {isInsufficientEth && (
               <div className="p-3 sketch-card border-rose-500/40 text-rose-300 text-xs font-hand font-bold flex items-center space-x-2">
                 <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>Insufficient ETH balance for launch fee + dev buy.</span>
+                <span>Insufficient {unit} balance for launch fee + dev buy.</span>
               </div>
             )}
 
@@ -783,20 +1082,27 @@ export default function CreateTokenPage() {
 
             <button
               type="submit"
-              disabled={isSubmitting || isWaitingTx || isUploadingImage || isCheckingLogo || isInsufficientEth || !isConnected}
+              disabled={isSubmitting || isWaitingTx || multiBusy || isUploadingImage || isCheckingLogo || isInsufficientEth || !walletReady || !chainOpen}
               className="w-full py-3.5 sketch-btn-primary text-slate-950 font-bold text-xl flex items-center justify-center space-x-2 disabled:opacity-50"
             >
-              {isSubmitting || isWaitingTx ? (
+              {multiBusy ? (
+                <>
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  <span>{multi.step || "Launching..."}</span>
+                </>
+              ) : isSubmitting || isWaitingTx ? (
                 <>
                   <Loader2 className="w-5 h-5 animate-spin" />
                   <span>{isSubmitting ? "Waiting for Wallet Approval..." : "Deploying to Robinhood Chain..."}</span>
                 </>
-              ) : !isConnected ? (
-                <span>Connect Wallet First</span>
+              ) : !walletReady ? (
+                <span>{isEvm ? "Connect Wallet First" : "Connect a Solana Wallet First"}</span>
+              ) : !chainOpen ? (
+                <span>Not open on this chain yet</span>
               ) : (
                 <>
                   <Rocket className="w-6 h-6" />
-                  <span>Launch Token ({formatUnits(totalRequiredEth, 18)} ETH)</span>
+                  <span>Launch Token ({formatUnits(totalRequiredEth, 18)} {unit})</span>
                 </>
               )}
             </button>
@@ -846,17 +1152,21 @@ export default function CreateTokenPage() {
               </div>
               <div className="flex justify-between items-center text-slate-300">
                 <span>Creator Royalty:</span>
-                <span className="font-mono font-bold text-yellow-300">{creatorFeePercent}%</span>
+                <span className="font-mono font-bold text-yellow-300">
+                  {chainKey === "robinhood" ? `${creatorFeePercent}%` : chainKey === "elysium" ? `${elyRoyaltyBps / 100}%` : chainKey === "montra" ? `${montraRow?.creatorPct ?? "—"}%` : `${solTiers.find((t) => t.feeBps === solFeeBps)?.creator ?? "—"}%`}
+                </span>
               </div>
               <div className="flex justify-between items-center text-slate-300">
                 <span>Royalty Recipient:</span>
                 <span className="font-mono font-bold text-white">
-                  {(() => { const r = feeRecipient.trim() || address || ""; return r ? `${r.slice(0, 6)}…${r.slice(-4)}` : "your wallet"; })()}
+                  {(() => { const r = (chainKey === "robinhood" ? feeRecipient.trim() : "") || (isEvm ? address : sol.address) || ""; return r ? `${r.slice(0, 6)}…${r.slice(-4)}` : "your wallet"; })()}
                 </span>
               </div>
               <div className="flex justify-between items-center text-slate-300">
                 <span>Curve Graduation Target:</span>
-                <span className="font-mono font-bold text-emerald-400">4.2 ETH (Uniswap v4)</span>
+                <span className="font-mono font-bold text-emerald-400">
+                  {chainKey === "robinhood" ? "4.2 ETH (Uniswap v4)" : chainKey === "elysium" ? "650 HYPE MC (Uniswap v4)" : chainKey === "montra" ? "none: Uniswap v4 pool from block one" : "~86 SOL raised (Meteora)"}
+                </span>
               </div>
             </div>
 

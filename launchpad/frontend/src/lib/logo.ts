@@ -5,8 +5,13 @@
 
 const GATEWAY = (process.env.NEXT_PUBLIC_PINATA_GATEWAY || "https://gateway.pinata.cloud/ipfs/").replace(/\/?$/, "/");
 
-/** Link you can put in an <img>: ipfs:// becomes a gateway URL. */
+/**
+ * Link you can put in an <img>. IPFS images (ipfs://cid or any gateway's /ipfs/cid link) go through LOCKEY's own
+ * /api/ipfs proxy: public gateways rate-limit and Pinata's refuses to be embedded on other sites.
+ */
 export function logoDisplayUrl(url: string): string {
+  const cid = url.startsWith("ipfs://") ? url.slice("ipfs://".length).split("/")[0] : (url.match(/\/ipfs\/([A-Za-z0-9]{46,})(?:[/?#]|$)/) || [])[1];
+  if (cid && /^(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{50,})$/.test(cid)) return `/api/ipfs/${cid}`;
   return url.startsWith("ipfs://") ? GATEWAY + url.slice("ipfs://".length) : url;
 }
 

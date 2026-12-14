@@ -10,8 +10,25 @@ import { PONS_FACTORY_ABI, PONS_CURVE_ABI, PONS_TOKEN_ABI, ERC20_ABI } from "@/c
 import { useToast } from "@/components/Toast";
 import { RealTradingChart } from "@/components/RealTradingChart";
 import { useEthPrice, formatUsd } from "@/hooks/useEthPrice";
+import { logoDisplayUrl } from "@/lib/logo";
+import { PONS_V3, PONS_V3_FACTORY_ABI } from "@/config/ponsV3";
+import { V3TokenView } from "@/components/V3TokenView";
 
+/** Pons v3 tokens have no curve and get their own pool view; everything else is the v2 curve page below. */
 export default function TokenDetailPage() {
+  const params = useParams();
+  const tokenAddress = params.address as `0x${string}`;
+  const { data: v3Launch, isLoading } = useReadContract({
+    address: PONS_V3.factory,
+    abi: PONS_V3_FACTORY_ABI,
+    functionName: "getLaunchedToken",
+    args: [tokenAddress],
+  });
+  if (isLoading) return null;
+  return v3Launch?.exists ? <V3TokenView tokenAddress={tokenAddress} /> : <TokenDetailV2 />;
+}
+
+function TokenDetailV2() {
   const toast = useToast();
   const params = useParams();
   const tokenAddress = params.address as `0x${string}`;
@@ -311,9 +328,7 @@ export default function TokenDetailPage() {
   };
 
   const logoUrl = tokenInfo?.[1] || "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
-  const resolvedLogo = logoUrl.startsWith("ipfs://")
-    ? `https://gateway.pinata.cloud/ipfs/${logoUrl.replace("ipfs://", "")}`
-    : logoUrl;
+  const resolvedLogo = logoDisplayUrl(logoUrl);
   const description = tokenInfo?.[2] || "A community launch token on Robinhood Chain powered by Pons v2.";
   const socials = tokenInfo?.[3];
 
@@ -323,7 +338,7 @@ export default function TokenDetailPage() {
         <AlertCircle className="w-12 h-12 text-yellow-400 mx-auto" />
         <h2 className="text-3xl font-kalam font-bold text-white">Token Not Found</h2>
         <p className="text-sm font-hand text-slate-400">
-          Address <span className="font-mono text-sky-400">{tokenAddress}</span> is not a valid token launched via Pons v2 on Robinhood Chain.
+          Address <span className="font-mono text-sky-400">{tokenAddress}</span> is not a token launched via Pons v2 or v3 on Robinhood Chain.
         </p>
       </div>
     );
