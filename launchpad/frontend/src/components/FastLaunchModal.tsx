@@ -2,10 +2,11 @@
 
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { useAccount, useWriteContract, useWaitForTransactionReceipt, useReadContract, useBalance } from "wagmi";
+import { useAccount, useWriteContract, useWaitForTransactionReceipt, useReadContract, useBalance, useSwitchChain } from "wagmi";
 import { parseUnits, parseEventLogs, toHex } from "viem";
 import { Rocket, X, Loader2, CheckCircle2, AlertCircle, Coins, Sparkles, ExternalLink } from "lucide-react";
-import { CONTRACT_ADDRESSES } from "@/config/chain";
+import { CONTRACT_ADDRESSES, robinhoodChain } from "@/config/chain";
+import { ensureRobinhood } from "@/lib/launch/ensureRobinhood";
 import { PONS_FACTORY_ABI, PONS_ROUTER_ABI } from "@/config/abis";
 import { PONS_V3, PONS_V3_FACTORY_ABI } from "@/config/ponsV3";
 import { ParsedTweet } from "@/app/api/x-feed/route";
@@ -76,10 +77,14 @@ export function FastLaunchModal({ tweet, isOpen, onClose }: FastLaunchModalProps
 
   const { data: userEthBalance } = useBalance({
     address: address,
+    chainId: robinhoodChain.id,
   });
 
-  const { writeContract, data: txHash, isPending: isSubmitting } = useWriteContract();
-  const { data: txReceipt, isLoading: isWaitingTx, isSuccess: isCreated } = useWaitForTransactionReceipt({ hash: txHash });
+  const { writeContract, data: txHash, isPending: isSubmitting } = useWriteContract({
+    mutation: { onError: (err) => setStatusError(err.message.split("\n")[0]) },
+  });
+  const { switchChainAsync } = useSwitchChain();
+  const { data: txReceipt, isLoading: isWaitingTx, isSuccess: isCreated } = useWaitForTransactionReceipt({ hash: txHash, chainId: robinhoodChain.id });
 
   const redirectedRef = useRef(false);
 
@@ -165,6 +170,9 @@ export function FastLaunchModal({ tweet, isOpen, onClose }: FastLaunchModalProps
     }
 
     try {
+      // Without this the wallet sends on whatever network it is on (it once opened on Ink).
+      await ensureRobinhood(switchChainAsync);
+
       const salt = toHex(crypto.getRandomValues(new Uint8Array(32)));
       const expectedEconomics = ponsVersion === 3 ? expectedEconomicsV3 : expectedEconomicsV2;
       const fallbackEconomics = expectedEconomics || "0x0000000000000000000000000000000000000000000000000000000000000000";
@@ -190,6 +198,7 @@ export function FastLaunchModal({ tweet, isOpen, onClose }: FastLaunchModalProps
 
       if (ponsVersion === 3) {
         writeContract({
+          chainId: robinhoodChain.id,
           address: PONS_V3.factory,
           abi: PONS_V3_FACTORY_ABI,
           functionName: "launchTokenInstant",
@@ -198,6 +207,7 @@ export function FastLaunchModal({ tweet, isOpen, onClose }: FastLaunchModalProps
         });
       } else if (parsedDevBuy > 0n) {
         writeContract({
+          chainId: robinhoodChain.id,
           address: CONTRACT_ADDRESSES.launchAndBuy,
           abi: PONS_ROUTER_ABI,
           functionName: "launchAndBuy",
@@ -214,6 +224,7 @@ export function FastLaunchModal({ tweet, isOpen, onClose }: FastLaunchModalProps
         });
       } else {
         writeContract({
+          chainId: robinhoodChain.id,
           address: CONTRACT_ADDRESSES.factory,
           abi: PONS_FACTORY_ABI,
           functionName: "launchToken",

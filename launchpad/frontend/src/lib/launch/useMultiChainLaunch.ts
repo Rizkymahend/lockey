@@ -2,15 +2,17 @@
 
 // Launch logic for the chains that are not Pons v2: Elysium (LOCKEY's own contracts) and Solana (Meteora DBC).
 import { useState } from "react";
-import { useAccount, useConfig, useSwitchChain, useWriteContract } from "wagmi";
-import { waitForTransactionReceipt } from "wagmi/actions";
+import { useAccount, useConfig, useSendTransaction, useSwitchChain, useWriteContract } from "wagmi";
+import { estimateGas, readContract, waitForTransactionReceipt } from "wagmi/actions";
 import { parseEventLogs, parseUnits, toHex, zeroHash, type Abi, type Address, type Hex } from "viem";
 import { elysiumChain, ELYSIUM_ADDRESSES, elysiumLive } from "@/config/chain";
 import { ELY_FACTORY_ABI } from "@/config/abis";
 import montraFactoryAbi from "@/config/montra-factory-abi.json";
+import { HOOKIT_FACTORY, HOOKIT_FACTORY_ABI, inkChain, type DevFee, type HookitPreset } from "@/config/ink";
+import { checkHookitTx, type HookitTx } from "@/lib/launch/hookitTx";
 import { useSolWallet } from "@/lib/solWallet";
 
-export type LaunchChain = "robinhood" | "elysium" | "solana" | "montra";
+export type LaunchChain = "robinhood" | "elysium" | "solana" | "montra" | "ink";
 
 export type LaunchInput = {
   name: string;
@@ -24,6 +26,8 @@ export type LaunchInput = {
   devBuy: string; // in the chain's native coin (HYPE / SOL)
   solFeeBps?: number;
   elyRoyaltyBps?: number; // 0–200 (0–2%)
+  hookitPreset?: HookitPreset;
+  devFee?: DevFee;
   montraConfigId?: number; // row of Montra's launch menu (fee tier × anti-snipe window)
 };
 
@@ -55,7 +59,8 @@ async function readError(r: Response) {
 
 export function useMultiChainLaunch() {
   const config = useConfig();
-  const { chain } = useAccount();
+  const { chain, address } = useAccount();
+  const { sendTransactionAsync } = useSendTransaction();
   const { switchChainAsync } = useSwitchChain();
   const { writeContractAsync } = useWriteContract();
   const sol = useSolWallet();
@@ -164,6 +169,52 @@ export function useMultiChainLaunch() {
     return { address: ev.args.token, tx: hash as string };
   }
 
+  // Hookit on Ink: their API builds the launch, we check every field, simulate it from this wallet, then the wallet signs.
+  // There is no dev buy here on purpose: Hookit's is unlocked and skips the snipe tax.
+  async function launchInk(input: LaunchInput) {
+    if (!address) throw new Error("Connect your wallet first.");
+    if (!input.hookitPreset) throw new Error("Pick a Hookit preset.");
+    const devFee = input.hookitPreset === "dev" ? input.devFee : undefined;
+    if (input.hookitPreset === "dev" && !devFee) throw new Error("Pick a dev fee.");
+    setStep("Preparing the launch with Hookit…");
+    const r = await fetch("/api/ink/launch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: input.name, symbol: input.symbol, description: input.description, image: input.image, preset: input.hookitPreset, devFee,
+        website: socialUrl(input.website, "https://"), twitter: socialUrl(input.twitter, "https://x.com/"),
+        telegram: socialUrl(input.telegram, "https://t.me/"), discord: socialUrl(input.discord, "https://discord.gg/"),
+      }),
+    });
+    if (!r.ok) throw new Error(await readError(r));
+    const prepared = (await r.json()) as { tx: HookitTx };
+    const launchFee = await readContract(config, { chainId: inkChain.id, address: HOOKIT_FACTORY, abi: HOOKIT_FACTORY_ABI, functionName: "launchFee" });
+    const tx = checkHookitTx(prepared.tx, { name: input.name, symbol: input.symbol, launchFee, devFee });
+
+    setStep("Testing the launch on Ink…");
+    let gas: bigint;
+    try {
+      gas = await estimateGas(config, { chainId: inkChain.id, account: address, ...tx });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "";
+      console.error("Ink launch simulation failed:", err);
+      throw new Error(/insufficient funds|exceeds the balance/i.test(msg) ? "Not enough ETH on Ink for the launch fee and gas. Nothing was sent." : "The launch failed its test run on Ink. Nothing was sent.");
+    }
+
+    setStep("Switch your wallet to Ink…");
+    const switched = await switchChainAsync({ chainId: inkChain.id });
+    if (switched.id !== inkChain.id) throw new Error("Your wallet is not on Ink. Nothing was sent.");
+    setStep("Confirm the launch in your wallet…");
+    const hash = await sendTransactionAsync({ chainId: inkChain.id, ...tx, gas: (gas * 12n) / 10n });
+    setStep("Launching on Ink…");
+    const receipt = await waitForTransactionReceipt(config, { hash, chainId: inkChain.id });
+    if (receipt.status !== "success") throw new Error("The launch transaction failed on-chain.");
+    const ev = parseEventLogs({ abi: HOOKIT_FACTORY_ABI, eventName: "TokenLaunched", logs: receipt.logs })
+      .find((l) => l.address.toLowerCase() === HOOKIT_FACTORY.toLowerCase());
+    if (!ev) throw new Error("Launched, but the token address was not found in the receipt.");
+    return { address: ev.args.token as string, tx: hash as string };
+  }
+
   async function launchSolana(input: LaunchInput) {
     if (!sol.address) throw new Error("Connect a Solana wallet (Phantom, Solflare, Backpack) first.");
     setStep("Preparing the Solana transaction…");
@@ -188,6 +239,7 @@ export function useMultiChainLaunch() {
 
   async function launch(target: Exclude<LaunchChain, "robinhood">, input: LaunchInput) {
     try {
+      if (target === "ink") return await launchInk(input);
       if (target === "montra") return await launchMontra(input);
       return target === "elysium" ? await launchElysium(input) : await launchSolana(input);
     } finally {

@@ -26,6 +26,8 @@ export const PONS_V3_FACTORY_ABI = parseAbi([
   "function launchEnabled() view returns (bool)",
   "function getLaunchedToken(address token) view returns (LaunchedToken)",
   "function hookOf(address token) view returns (address)",
+  // Creator fee recipient only: turns buyback & burn on or off for a launched token
+  "function setBuybackEnabled(address token, bool enabled)",
   "event TokenLaunchedInstant(address indexed token, address indexed deployer, address indexed pairToken, uint256 launchConfigId, uint256 positionId, int24 startTick)",
 ]);
 
@@ -33,6 +35,7 @@ export const PONS_V3_HOOK_ABI = parseAbi([
   "function launches(bytes32 poolId) view returns (bool registered, bool memecoinIsCurrency0, address memecoin, address quoteToken, address creator, address buybackCreatorRecipient, uint16 creatorTaxBps, uint16 protocolFeeShareBps, uint16 buybackBurnBps, uint16 hookFeeBps, uint16 maxInternalPriceImpactBps, bool buybackEnabled, uint64 buybackVestingSeconds)",
   "function currentSnipeTaxBps(bytes32 poolId, bool zeroForOne) view returns (uint256)",
   "function pendingFees(bytes32 poolId, address currency) view returns (uint256)",
+  "function pendingCreatorTax(bytes32 poolId, address currency) view returns (uint256)",
 ]);
 
 export const PONS_V3_ESCROW_ABI = parseAbi([

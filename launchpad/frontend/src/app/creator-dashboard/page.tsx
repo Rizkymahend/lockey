@@ -15,6 +15,7 @@ import { PONS_FACTORY_ABI, PONS_CURVE_ABI, PONS_FEE_ESCROW_ABI } from "@/config/
 import { useToast } from "@/components/Toast";
 import { MultiChainClaims } from "@/components/MultiChainClaims";
 import { V3EscrowClaim } from "@/components/V3EscrowClaim";
+import { V3BuybackToggle } from "@/components/V3BuybackToggle";
 import { ClaimBuyback } from "@/components/ClaimBuyback";
 
 type CreatorToken = {
@@ -472,6 +473,7 @@ export default function CreatorDashboardPage() {
 
       {/* Pons v3 tokens: own escrow, swept by Pons */}
       <V3EscrowClaim />
+      <V3BuybackToggle />
 
       {/* Elysium + Solana creator fees */}
       <MultiChainClaims />
