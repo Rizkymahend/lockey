@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useAccount, useWriteContract, useWaitForTransactionReceipt, useReadContract, useBalance, useSwitchChain } from "wagmi";
-import { formatUnits, parseUnits, parseEventLogs, toHex, isAddress, getAddress } from "viem";
+import { formatUnits, parseUnits, parseEventLogs, toHex, isAddress, getAddress, zeroAddress } from "viem";
 import { Rocket, Info, AlertCircle, CheckCircle2, Sparkles, UploadCloud, X, Loader2, Coins, Globe, MessageSquare, Send } from "lucide-react";
 import { CONTRACT_ADDRESSES, robinhoodChain } from "@/config/chain";
 import { ensureRobinhood } from "@/lib/launch/ensureRobinhood";
@@ -16,6 +16,8 @@ import { useSolWallet } from "@/lib/solWallet";
 import { elysiumChain, elysiumLive } from "@/config/chain";
 import { MONTRA_FALLBACK_ROWS } from "@/config/montra-menu";
 import { HOOKIT_FACTORY, HOOKIT_FACTORY_ABI, HOOKIT_PRESETS, HOOKIT_BASE_CREATOR_SHARE, HOOKIT_BASE_FEE, DEV_FEES, inkChain, isDevFee, isHookitPreset, type DevFee, type HookitPreset } from "@/config/ink";
+import { devBuyCap, devBuyWei, type BuyUnit } from "@/lib/launch/hookitDevBuy";
+import { InkDevBuy } from "@/components/InkDevBuy";
 
 const CHAINS: { key: LaunchChain; label: string; unit: string; note: string; hidden?: boolean }[] = [
   { key: "robinhood", label: "Robinhood Chain", unit: "ETH", note: "Pons v2 / v3" },
@@ -75,6 +77,8 @@ export default function CreateTokenPage() {
 
   // Optional Initial Dev Buy (in ETH)
   const [devBuyAmount, setDevBuyAmount] = useState<string>("");
+  const [inkBuy, setInkBuy] = useState(""); // Ink has its own field: it can be typed in $, which must never be read as ETH elsewhere
+  const [inkBuyUnit, setInkBuyUnit] = useState<BuyUnit>("ETH");
 
   // Pinata Image Upload States
   const [imageFile, setImageFile] = useState<File | null>(null);
@@ -319,6 +323,9 @@ export default function CreateTokenPage() {
     functionName: "launchFee",
     query: { enabled: chainKey === "ink" },
   });
+  const inkRead = { chainId: inkChain.id, address: HOOKIT_FACTORY, abi: HOOKIT_FACTORY_ABI, args: [zeroAddress], query: { enabled: chainKey === "ink", refetchInterval: 30_000 } } as const;
+  const { data: inkOpeningMcap } = useReadContract({ ...inkRead, functionName: "mcapQuoteFor" });
+  const { data: inkEthUsd } = useReadContract({ ...inkRead, functionName: "quoteUsdX18" });
 
   const launchFee = ponsVersion === 3 ? launchFeeV3 : launchFeeV2;
   const expectedEconomics = ponsVersion === 3 ? expectedEconomicsV3 : expectedEconomicsV2;
@@ -430,10 +437,16 @@ export default function CreateTokenPage() {
   }, [isCreated, txReceipt, txHash, router, toast, address, name, symbol, imageUrl, description, ponsVersion]);
 
   // Dev Buy Calculations
-  // No dev buy on Ink, even when an amount was typed for another chain
-  const parsedDevBuy = chainKey !== "ink" && devBuyAmount && Number(devBuyAmount) > 0
-    ? parseUnits(devBuyAmount, 18)
-    : 0n;
+  const inkBuyWei = devBuyWei(inkBuy, inkBuyUnit, inkEthUsd);
+  const inkBuyCap = inkOpeningMcap ? devBuyCap(inkOpeningMcap, hookitPreset) : 0n;
+  const inkUsd = (wei: bigint) => (inkEthUsd ? `$${(Number(formatUnits(wei, 18)) * Number(formatUnits(inkEthUsd, 18))).toFixed(2)}` : "");
+  const inkBuyError = chainKey !== "ink" || inkBuy.trim() === "" ? null
+    : inkBuyWei === null ? (inkBuyUnit === "USD" && !inkEthUsd ? "Waiting for the ETH price…" : "Type a plain number, for example 25 or 0.01.")
+    : inkBuyWei > 0n && !inkOpeningMcap ? "Waiting for Hookit's limit…"
+    : inkBuyWei > inkBuyCap ? `Hookit allows at most ${Number(formatUnits(inkBuyCap, 18)).toFixed(5)} ETH (${inkUsd(inkBuyCap)}) with this preset.`
+    : null;
+  const parsedDevBuy = chainKey === "ink" ? (inkBuyWei ?? 0n)
+    : devBuyAmount && Number(devBuyAmount) > 0 ? parseUnits(devBuyAmount, 18) : 0n;
 
   // Pons charges a launch fee; LOCKEY on Elysium and Solana only cost gas / rent
   const currentLaunchFee = chainKey === "robinhood" ? (launchFee ?? parseUnits("0.0005", 18)) : chainKey === "ink" ? (hookitLaunchFee ?? 0n) : 0n;
@@ -451,6 +464,7 @@ export default function CreateTokenPage() {
 
   // Elysium + Solana: metadata to IPFS, the wallet signs, then open the token page
   const handleMultiChainDeploy = async () => {
+    if (inkBuyError) { setErrorMessage(`Dev buy: ${inkBuyError}`); return; }
     setIsCheckingLogo(true);
     const logoError = await checkLogoBeforeLaunch(imageUrl);
     setIsCheckingLogo(false);
@@ -460,7 +474,7 @@ export default function CreateTokenPage() {
       const target = chainKey as Exclude<LaunchChain, "robinhood">;
       const res = await multi.launch(target, {
         name: name.trim(), symbol: symbol.trim(), description, image: imageUrl.trim(),
-        website, twitter, telegram, discord, devBuy: target === "ink" ? "" : devBuyAmount, solFeeBps, elyRoyaltyBps, hookitPreset, devFee, montraConfigId: montraRow?.id,
+        website, twitter, telegram, discord, devBuy: target === "ink" ? formatUnits(parsedDevBuy, 18) : devBuyAmount, solFeeBps, elyRoyaltyBps, hookitPreset, devFee, montraConfigId: montraRow?.id,
       });
       try { localStorage.removeItem(DRAFT_KEY); } catch {}
       toast.success("Token launched via LOCKEY!", `Live on ${CHAINS.find((c) => c.key === chainKey)!.label}. Opening the token page…`);
@@ -1067,10 +1081,10 @@ export default function CreateTokenPage() {
 
             {/* Optional Dev Buy Section */}
             {chainKey === "ink" ? (
-              <div className="pt-4 border-t border-zinc-800 flex items-center justify-between gap-4 text-xs font-hand text-slate-400">
-                <span>No dev buy on Ink. You buy after launch, like everyone else.</span>
-                <span className="font-mono shrink-0">Balance: {userEthBalance ? Number(formatUnits(userEthBalance.value, 18)).toFixed(4) : "0.00"} ETH</span>
-              </div>
+              <InkDevBuy
+                value={inkBuy} unit={inkBuyUnit} wei={inkBuyWei} cap={inkBuyCap} openingMcap={inkOpeningMcap} error={inkBuyError} toUsd={inkUsd}
+                balance={userEthBalance?.value} launchFee={currentLaunchFee} ethUsdX18={inkEthUsd} onValue={setInkBuy} onUnit={setInkBuyUnit}
+              />
             ) : (
             <div className="pt-4 border-t border-zinc-800 space-y-3">
               <div className="flex items-center justify-between">
@@ -1155,7 +1169,7 @@ export default function CreateTokenPage() {
             {isInsufficientEth && (
               <div className="p-3 sketch-card border-rose-500/40 text-rose-300 text-xs font-hand font-bold flex items-center space-x-2">
                 <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>Insufficient {unit} balance for {chainKey === "ink" ? "the launch fee on Ink" : "launch fee + dev buy"}.</span>
+                <span>Insufficient {unit} balance for {chainKey === "ink" ? "launch fee + dev buy on Ink" : "launch fee + dev buy"}.</span>
               </div>
             )}
 

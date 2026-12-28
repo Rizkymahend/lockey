@@ -18,6 +18,8 @@ export const HOOKIT_FACTORY_ABI = parseAbi([
   "struct LaunchParams { string name; string symbol; string metadataURI; uint256 totalSupply; Market[] markets; int24 tickSpacing; uint32 hookId; bytes hookConfig; uint256 devBuyQuoteIn; uint256 minDevBuyTokensOut; }",
   "function launch(LaunchParams p) payable returns (uint256 launchId, address token, bytes32 poolId)",
   "function launchFee() view returns (uint256)",
+  "function mcapQuoteFor(address quote) view returns (uint256)",
+  "function quoteUsdX18(address quote) view returns (uint256)",
   "event TokenLaunched(uint256 indexed launchId, address indexed token, address indexed creator, bytes32 poolId, address hook, uint32 hookId, uint8 marketCount, bytes32 configHash)",
 ]);
 

@@ -1,5 +1,6 @@
 // Checks the unsigned launch transaction that Hookit's API returns. The wallet only sees a blob of data, so everything
-// that can be decoded is compared with what the user typed before anything is signed. LOCKEY never sends a dev buy here.
+// that can be decoded is compared with what the user typed before anything is signed. Hookit is always asked for a launch
+// without a dev buy; LOCKEY adds the user's own amount afterwards (hookitDevBuy.ts).
 import { decodeAbiParameters, decodeFunctionData, getAddress, isAddress, isHex, parseAbiParameters, parseUnits, zeroAddress, type Hex } from "viem";
 import { HOOKIT_FACTORY, HOOKIT_FACTORY_ABI, HOOKIT_MAX_LAUNCH_FEE, inkChain } from "@/config/ink";
 

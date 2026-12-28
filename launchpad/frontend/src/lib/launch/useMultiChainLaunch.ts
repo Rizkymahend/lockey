@@ -4,12 +4,13 @@
 import { useState } from "react";
 import { useAccount, useConfig, useSendTransaction, useSwitchChain, useWriteContract } from "wagmi";
 import { estimateGas, readContract, waitForTransactionReceipt } from "wagmi/actions";
-import { parseEventLogs, parseUnits, toHex, zeroHash, type Abi, type Address, type Hex } from "viem";
+import { parseEventLogs, parseUnits, toHex, zeroAddress, zeroHash, type Abi, type Address, type Hex } from "viem";
 import { elysiumChain, ELYSIUM_ADDRESSES, elysiumLive } from "@/config/chain";
 import { ELY_FACTORY_ABI } from "@/config/abis";
 import montraFactoryAbi from "@/config/montra-factory-abi.json";
 import { HOOKIT_FACTORY, HOOKIT_FACTORY_ABI, inkChain, type DevFee, type HookitPreset } from "@/config/ink";
 import { checkHookitTx, type HookitTx } from "@/lib/launch/hookitTx";
+import { withDevBuy } from "@/lib/launch/hookitDevBuy";
 import { useSolWallet } from "@/lib/solWallet";
 
 export type LaunchChain = "robinhood" | "elysium" | "solana" | "montra" | "ink";
@@ -23,7 +24,7 @@ export type LaunchInput = {
   twitter: string;
   telegram: string;
   discord: string;
-  devBuy: string; // in the chain's native coin (HYPE / SOL)
+  devBuy: string; // in the chain's native coin (HYPE / SOL / ETH)
   solFeeBps?: number;
   elyRoyaltyBps?: number; // 0–200 (0–2%)
   hookitPreset?: HookitPreset;
@@ -170,7 +171,7 @@ export function useMultiChainLaunch() {
   }
 
   // Hookit on Ink: their API builds the launch, we check every field, simulate it from this wallet, then the wallet signs.
-  // There is no dev buy here on purpose: Hookit's is unlocked and skips the snipe tax.
+  // The dev buy is added after the check, with the exact ETH amount shown in the form. Hookit's snipe tax does not apply to it.
   async function launchInk(input: LaunchInput) {
     if (!address) throw new Error("Connect your wallet first.");
     if (!input.hookitPreset) throw new Error("Pick a Hookit preset.");
@@ -189,7 +190,12 @@ export function useMultiChainLaunch() {
     if (!r.ok) throw new Error(await readError(r));
     const prepared = (await r.json()) as { tx: HookitTx };
     const launchFee = await readContract(config, { chainId: inkChain.id, address: HOOKIT_FACTORY, abi: HOOKIT_FACTORY_ABI, functionName: "launchFee" });
-    const tx = checkHookitTx(prepared.tx, { name: input.name, symbol: input.symbol, launchFee, devFee });
+    const checked = checkHookitTx(prepared.tx, { name: input.name, symbol: input.symbol, launchFee, devFee });
+    const devBuy = input.devBuy ? parseUnits(input.devBuy, 18) : 0n;
+    const openingMcap = devBuy > 0n
+      ? await readContract(config, { chainId: inkChain.id, address: HOOKIT_FACTORY, abi: HOOKIT_FACTORY_ABI, functionName: "mcapQuoteFor", args: [zeroAddress] })
+      : 0n;
+    const tx = withDevBuy(checked, devBuy, openingMcap, input.hookitPreset);
 
     setStep("Testing the launch on Ink…");
     let gas: bigint;
@@ -198,7 +204,7 @@ export function useMultiChainLaunch() {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "";
       console.error("Ink launch simulation failed:", err);
-      throw new Error(/insufficient funds|exceeds the balance/i.test(msg) ? "Not enough ETH on Ink for the launch fee and gas. Nothing was sent." : "The launch failed its test run on Ink. Nothing was sent.");
+      throw new Error(/insufficient funds|exceeds the balance/i.test(msg) ? "Not enough ETH on Ink for the launch fee, dev buy and gas. Nothing was sent." : "The launch failed its test run on Ink. Nothing was sent.");
     }
 
     setStep("Switch your wallet to Ink…");
